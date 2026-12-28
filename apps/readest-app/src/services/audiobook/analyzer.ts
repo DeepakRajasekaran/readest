@@ -79,6 +79,8 @@ const WORD_NUMBERS: Record<string, number> = {
   nineteen: 19,
   twenty: 20,
   thirty: 30,
+  forty: 40,
+  fifty: 50,
 };
 
 const ROMAN_VALUES: Record<string, number> = {
@@ -95,7 +97,9 @@ export const parseFlexibleNumber = (raw: string): number | null => {
   const token = raw.trim().toLowerCase();
   if (!token) return null;
   if (/^\d+$/.test(token)) return Number.parseInt(token, 10);
-  if (token in WORD_NUMBERS) return WORD_NUMBERS[token]!;
+  // "Twenty-One" is two of them.
+  const [word, ones] = token.split(/[\s-]/);
+  if (word! in WORD_NUMBERS) return WORD_NUMBERS[word!]! + (WORD_NUMBERS[ones ?? ''] ?? 0);
   if (/^[ivxlcdm]+$/.test(token)) {
     let total = 0;
     let prev = 0;
@@ -123,6 +127,8 @@ export interface DiscoveredAudioTrack extends ScannedAudioEntry {
   extension: string;
   containerPath: string;
   containerNumber: number | null;
+  /** The name of its folder, where chapters have a folder each. A disc says nothing about them. */
+  chapterFolder?: string;
   matterRole: 'front' | 'body' | 'back';
   isDuplicate: boolean;
   duplicateOf?: string;
@@ -384,6 +390,13 @@ const hasUsableTrackTags = (tracks: DiscoveredAudioTrack[]): boolean => {
   return keys.size === tagged.length;
 };
 
+/** "Chapter Nine" and "Chapter IX" are sorted as "Chapter 9". */
+const sortKey = (name: string): string =>
+  name.replace(/\b(chapter|part)[\s._-]+([a-z]+(?:-[a-z]+)?)/gi, (match, word, number) => {
+    const num = parseFlexibleNumber(number);
+    return num === null ? match : `${word} ${num}`;
+  });
+
 const compareByContainerAndNatural = (a: DiscoveredAudioTrack, b: DiscoveredAudioTrack): number => {
   if (a.containerPath !== b.containerPath) {
     if (
@@ -393,7 +406,7 @@ const compareByContainerAndNatural = (a: DiscoveredAudioTrack, b: DiscoveredAudi
     ) {
       return a.containerNumber - b.containerNumber;
     }
-    return naturalCollator.compare(a.containerPath, b.containerPath);
+    return naturalCollator.compare(sortKey(a.containerPath), sortKey(b.containerPath));
   }
   const roleRank = { front: 0, body: 1, back: 2 };
   // Keep explicit numbered files together even if their title mentions "intro" or "epilogue".
@@ -402,7 +415,7 @@ const compareByContainerAndNatural = (a: DiscoveredAudioTrack, b: DiscoveredAudi
   if (!aStartsWithNum && !bStartsWithNum && a.matterRole !== b.matterRole) {
     return roleRank[a.matterRole] - roleRank[b.matterRole];
   }
-  return naturalCollator.compare(a.name, b.name);
+  return naturalCollator.compare(sortKey(a.name), sortKey(b.name));
 };
 
 export interface AnalyzeOptions {
@@ -477,25 +490,44 @@ export const analyzeAudiobookEntries = (
     ignored.push(entry);
   }
 
-  // Flag duplicates (same non-trivial size + identical basename across folders).
-  const seen = new Map<string, string>();
-  const uniqueTracks: DiscoveredAudioTrack[] = [];
-  const duplicates: DiscoveredAudioTrack[] = [];
-  for (const track of rawAudio) {
-    const key =
-      typeof track.size === 'number' && track.size > 0
-        ? `${track.size}:${track.name.toLowerCase()}`
-        : `path:${track.relativePath.toLowerCase()}`;
-    const existing = seen.get(key);
-    if (existing) {
-      track.isDuplicate = true;
-      track.duplicateOf = existing;
-      duplicates.push(track);
-    } else {
-      seen.set(key, track.path);
-      uniqueTracks.push(track);
+  const flagCopies = (copies: DiscoveredAudioTrack[], [original]: DiscoveredAudioTrack[]) => {
+    for (const track of copies) {
+      Object.assign(track, { isDuplicate: true, duplicateOf: original!.path });
     }
+  };
+  // A folder is a copy if another one has all of its files, unless their numbers differ: tracks
+  // cut to one length have the same name and size in the folder of every chapter or disc.
+  const numbersOf = ([track]: DiscoveredAudioTrack[]) =>
+    [track!.containerNumber, sortKey(track!.containerPath).match(/\d+/g)].join('');
+  const folders = [...Map.groupBy(rawAudio, ({ containerPath }) => containerPath).values()];
+  folders.sort((a, b) => b.length - a.length);
+  for (const [i, folder] of folders.entries()) {
+    const original = folders
+      .slice(0, i)
+      .find(
+        (other) =>
+          new Set([numbersOf(folder), numbersOf(other), '']).size < 3 &&
+          folder.every(
+            ({ name, size }) => size && other.some((t) => t.name === name && t.size === size),
+          ),
+      );
+    if (original) flagCopies(folder, original);
   }
+  // So is an M4B beside its MP3s, which is as long: keep the one that is cut into chapters.
+  const lengthOf = (tracks: DiscoveredAudioTrack[]) =>
+    tracks.reduce((sum, { duration = 0 }) => sum + duration, 0);
+  const cutsOf = (tracks: DiscoveredAudioTrack[]) =>
+    tracks.some(({ hasEmbeddedChapters }) => hasEmbeddedChapters) ? 1e6 : tracks.length;
+  const formatsOf = Map.groupBy(
+    rawAudio.filter(({ isDuplicate }) => !isDuplicate),
+    ({ extension }) => extension,
+  );
+  const [recording = [], ...others] = [...formatsOf.values()].sort((a, b) => cutsOf(b) - cutsOf(a));
+  for (const other of others) {
+    if (Math.abs(lengthOf(other) / lengthOf(recording) - 1) < 0.01) flagCopies(other, recording);
+  }
+  const uniqueTracks = rawAudio.filter(({ isDuplicate }) => !isDuplicate);
+  const duplicates = rawAudio.filter(({ isDuplicate }) => isDuplicate);
 
   // Order tracks: playlist > consistent disc/track tags > smart container + natural order.
   let orderingSource: AudiobookAnalysis['orderingSource'] = 'natural';
@@ -544,6 +576,11 @@ export const analyzeAudiobookEntries = (
   }
 
   const containers = new Set(uniqueTracks.map((t) => t.containerPath).filter(Boolean));
+  if (containers.size > 1) {
+    for (const track of uniqueTracks) {
+      if (track.containerNumber === null) track.chapterFolder = getFilename(track.containerPath);
+    }
+  }
   const formats = new Set(uniqueTracks.map((t) => t.extension));
   const hasNestedFolders =
     containers.size > 1 || (containers.size === 1 && uniqueTracks.some((t) => !t.containerPath));

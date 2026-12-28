@@ -21,7 +21,7 @@ const CHAPTER_LABEL_PREFIX_RE =
   /^(?:\d+[\s._-]*)+|(?:^(?:book|part|vol(?:ume)?|disc|disk|cd|track|episode|ep|chapter|chap|ch|section|sec)\.?\s*(?:[ivxlcdm]+|\d+)?[\s.:_-]*)/i;
 
 const CHAPTER_NUMBER_RE =
-  /\b(chapter|chap|ch|part|section|track|episode|ep)\.?\s*([ivxlcdm]+|\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/gi;
+  /\b(chapter|chap|ch|part|section|track|episode|ep)\.?\s*([ivxlcdm]+|\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|(?:twenty|thirty|forty|fifty)(?:[\s-][a-z]+)?)\b/gi;
 
 const LEADING_NUMBER_RE = /^\s*(\d{1,4})\b/;
 
@@ -46,12 +46,14 @@ export const collectAudiobookTextChaptersWithFallback = (
   });
 };
 
-/** A label without the extension of a file it is named after. A title can hold dots of its own. */
+/**
+ * A label without the extension of a file it is named after, and without the letter of a piece:
+ * "Chapter 01b" is in chapter 1. A title can hold dots of its own.
+ */
 const stemOf = (label: string): string => {
   const extension = /\.(\w+)$/.exec(label)?.[1]?.toLowerCase() ?? '';
-  return AUDIO_EXTENSIONS.has(extension) || /^x?html?$/.test(extension)
-    ? getBaseFilename(label)
-    : label;
+  const isFile = AUDIO_EXTENSIONS.has(extension) || /^x?html?$/.test(extension);
+  return (isFile ? getBaseFilename(label) : label).replace(/(\d)[a-z]\b/gi, '$1');
 };
 
 export const normalizeChapterTitle = (raw: string, bookTitle?: string): string => {
@@ -202,10 +204,7 @@ export const measureTextChapters = (
   );
 };
 
-// Text read per second, markup included. Speech is about 15 letters a second,
-// so a mapping far outside of this pairs chapters with something else.
-const MIN_TEXT_RATE = 9;
-const MAX_TEXT_RATE = 28;
+// Text read per second, markup included.
 const SPEECH_RATE = 15;
 
 /**
@@ -278,57 +277,49 @@ const fillGaps = (
 };
 
 /**
- * Corrects a mapping by names where the lengths show that it can't be right:
- * twenty tracks a chapter, or an hour of text for each minute of audio.
+ * Corrects a mapping by names where the chapters are too long or short for it: names can count
+ * the files instead, or say no more than the title of the book. A trusted one has to be far off.
  */
 const checkByLength = (
   mappings: AudiobookChapterMapping[],
   ebookChapters: AudiobookTextChapter[],
   audioChapters: AudiobookChapter[],
   sizes: Record<string, number>,
-  isMatchedByName: boolean,
+  isTrusted: boolean,
 ): AudiobookChapterMapping[] => {
   const index = new Map(audioChapters.map(({ id }, i) => [id, i]));
-  const rateOf = (candidate: AudiobookChapterMapping[]) => {
-    const text = candidate.reduce((sum, { ebookChapterId }) => sum + sizes[ebookChapterId]!, 0);
-    const heard = new Set<number>();
-    const starts = new Set(candidate.map(({ audioChapterId }) => index.get(audioChapterId)!));
-    for (const { audioChapterId, lastAudioChapterId } of candidate) {
-      const first = index.get(audioChapterId)!;
-      const last = index.get(lastAudioChapterId ?? '') ?? first;
-      for (let i = first; i < audioChapters.length; i += 1) {
-        // Playback adds the unmapped chapters that follow in the same file.
-        const isAdded = !starts.has(i) && audioChapters[i]!.fileId === audioChapters[first]!.fileId;
-        if (i > last && !isAdded) break;
-        heard.add(i);
-      }
+  /** 0 if each chapter's audio is as long as its text takes to read, 1 if nothing fits. */
+  const misfitOf = (candidate: AudiobookChapterMapping[]) => {
+    const runs = audioChapters.map(() => ({ text: 0, audio: 0, last: -1 }));
+    const silent = { text: 0, audio: 0, last: -1 };
+    const byEbook = new Map(candidate.map((mapping) => [mapping.ebookChapterId, mapping]));
+    for (const { id } of ebookChapters) {
+      const { audioChapterId = '', lastAudioChapterId } = byEbook.get(id) ?? {};
+      const first = index.get(audioChapterId);
+      const run = runs[first ?? -1] ?? silent;
+      run.text += sizes[id]! / SPEECH_RATE;
+      run.last = index.get(lastAudioChapterId ?? '') ?? first ?? -1;
     }
-    const seconds = [...heard].reduce(
-      (sum, i) => sum + audioChapters[i]!.end - audioChapters[i]!.start,
-      0,
-    );
-    return text / seconds;
+    let first = 0;
+    for (const [i, { fileId, start, end }] of audioChapters.entries()) {
+      const { last } = runs[first]!;
+      // Playback adds the unmapped chapters that follow in the same file.
+      const isHeard = i <= last || (last >= 0 && fileId === audioChapters[first]!.fileId);
+      if (runs[i]!.last >= 0 || !isHeard) first = i;
+      runs[first]!.audio += end - start;
+    }
+    let misfit = 0;
+    let total = 0;
+    for (const { text, audio } of [...runs, silent]) {
+      misfit += (text + audio) * Math.min(1, Math.abs(Math.log((text + 10) / (audio + 10))));
+      total += text + audio;
+    }
+    return misfit / total;
   };
-  const isPlausible = (candidate: AudiobookChapterMapping[]) => {
-    const rate = rateOf(candidate);
-    return rate > MIN_TEXT_RATE && rate < MAX_TEXT_RATE;
-  };
-  const distanceToSpeech = (candidate: AudiobookChapterMapping[]) =>
-    Math.abs(Math.log(rateOf(candidate) / SPEECH_RATE));
+  const filled = fillGaps(mappings, ebookChapters, audioChapters);
+  const named = misfitOf(filled) < misfitOf(mappings) ? filled : mappings;
   const distributed = distributeByLength(ebookChapters, audioChapters, ({ id }) => sizes[id]!);
-  if (isPlausible(mappings)) {
-    // Fewer files than chapters: parts of the whole book, or only its first chapters?
-    const isOutOfAudio =
-      audioChapters.length < ebookChapters.length && mappings.length === audioChapters.length;
-    return isOutOfAudio && distanceToSpeech(distributed) < distanceToSpeech(mappings)
-      ? distributed
-      : mappings;
-  }
-  if (isMatchedByName) {
-    const filled = fillGaps(mappings, ebookChapters, audioChapters);
-    if (isPlausible(filled)) return filled;
-  }
-  return isPlausible(distributed) ? distributed : mappings;
+  return misfitOf(distributed) + (isTrusted ? 0.25 : 0) < misfitOf(named) ? distributed : named;
 };
 
 /**
@@ -452,10 +443,18 @@ export const autoMatchAudiobookChapters = (
 
     mappings = [...mapped.entries()]
       .sort((a, b) => a[0] - b[0])
-      .map(([eIdx, aIdx]) => ({
-        ebookChapterId: ebookChapters[eIdx]!.id,
-        audioChapterId: audioChapters[aIdx]!.id,
-      }));
+      .map(([eIdx, aIdx], k, all) => {
+        // The files up to the next chapter are pieces of this one. After the last, those that match.
+        const end =
+          all[k + 1]?.[1] ??
+          scoreMatrix[eIdx]!.findIndex((score, a) => a > aIdx && score < strongThreshold);
+        const last = audioChapters.at(end < 0 ? -1 : end - 1)!;
+        return {
+          ebookChapterId: ebookChapters[eIdx]!.id,
+          audioChapterId: audioChapters[aIdx]!.id,
+          ...(last !== audioChapters[aIdx] ? { lastAudioChapterId: last.id } : {}),
+        };
+      });
     anchor = {
       ebookChapterId: ebookChapters[dpPairs[0]!.eIdx]!.id,
       audioChapterId: audioChapters[dpPairs[0]!.aIdx]!.id,
@@ -487,10 +486,22 @@ export const autoMatchAudiobookChapters = (
   const sizes = options.chapterCharCounts;
   const isMeasured = !!sizes && ebookChapters.some(({ id }) => sizes[id]! > 0);
   const byName = mappings;
-  if (!bestAnchor && nA === 1) {
+  // One file is the whole book, unless its name is surely that of a chapter.
+  if (nA === 1 && scoreMatrix.every(([score]) => toConfidence(score!) !== 'high')) {
     mappings = distributeByLength(ebookChapters, audioChapters, ({ id }) => sizes?.[id] || 1);
   } else if (isMeasured) {
-    mappings = checkByLength(mappings, ebookChapters, audioChapters, sizes, isMatchedByName);
+    // Bare numbers are only trusted if every numbered chapter has a file and no file is left, or
+    // if most of the text is in chapters that share a file of the book: their lengths are averages.
+    const numbered = ebookChapters.filter(({ label }) => extractChapterNumber(label) !== null);
+    const lengths = ebookChapters.map(({ id }) => sizes[id]!);
+    const isAverage = (size: number) => lengths.indexOf(size) !== lengths.lastIndexOf(size);
+    const isTrusted =
+      isMatchedByName ||
+      lengths.reduce((sum, size) => sum + (isAverage(size) ? size : -size), 0) > 0 ||
+      (!!bestAnchor &&
+        (numbered.at(-1)?.id ?? '') in confidenceByEbookId &&
+        mappings.at(-1)?.audioChapterId === audioChapters.at(-1)!.id);
+    mappings = checkByLength(mappings, ebookChapters, audioChapters, sizes, isTrusted);
   }
   if (mappings !== byName) {
     for (const { ebookChapterId } of mappings) confidenceByEbookId[ebookChapterId] ??= 'low';

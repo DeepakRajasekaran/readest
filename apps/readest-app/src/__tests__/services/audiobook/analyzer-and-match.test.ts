@@ -13,6 +13,7 @@ import {
   extractChapterNumber,
   normalizeChapterTitle,
 } from '@/services/audiobook/autoMatch';
+import { buildAudiobookChapters } from '@/services/audiobook/metadata';
 import type { AudiobookChapter } from '@/types/book';
 
 describe('audiobook analyzer', () => {
@@ -20,6 +21,7 @@ describe('audiobook analyzer', () => {
     expect(parseFlexibleNumber('12')).toBe(12);
     expect(parseFlexibleNumber('XIV')).toBe(14);
     expect(parseFlexibleNumber('Three')).toBe(3);
+    expect(parseFlexibleNumber('Twenty-One')).toBe(21);
   });
 
   test('filters junk, detects duplicates, and orders hierarchical discs/parts', () => {
@@ -45,6 +47,57 @@ describe('audiobook analyzer', () => {
     expect(analysis.ignored).toHaveLength(3);
     expect(analysis.layoutKind).toBe('sidecar-bundle');
     expect(analysis.sidecars[0]?.matchedAudioPath).toBe('/book/Part I/01 - Intro.mp3');
+  });
+
+  test('keeps tracks cut to one length, which look the same in the folder of each chapter', () => {
+    const recordings: Record<string, number>[] = [
+      {
+        'Chapter 1/01.mp3': 3000,
+        'Chapter 1/02.mp3': 1200,
+        'Chapter 2/01.mp3': 3000,
+        'Chapter 2/02.mp3': 3000,
+        'Chapter 2/03.mp3': 700,
+      },
+      // Only the last folder has a shorter track.
+      { 'CD1/01.mp3': 3000, 'CD2/01.mp3': 3000, 'CD3/01.mp3': 700 },
+      { 'Part One/01.mp3': 3000, 'Part Two/01.mp3': 3000, 'Part Three/01.mp3': 700 },
+      { 'CD 1/Chapter 1/01.mp3': 3000, 'CD 1/Chapter 2/01.mp3': 3000 },
+    ];
+    for (const sizes of recordings) {
+      const { audioTracks } = analyzeAudiobookEntries(
+        Object.entries(sizes).map(([path, size]) => ({ path, relativePath: path, size })),
+      );
+      expect(audioTracks.map(({ path }) => path)).toEqual(Object.keys(sizes));
+    }
+  });
+
+  test('orders chapters whose numbers are words or Roman', () => {
+    const order = (names: string[]) =>
+      analyzeAudiobookEntries(
+        [...names].sort().map((path) => ({ path, relativePath: path })),
+      ).audioTracks.map(({ path }) => path);
+    const words = ['Chapter One.mp3', 'Chapter Two.mp3', 'Chapter Three.mp3', 'Chapter Four.mp3'];
+    expect(order(words)).toEqual(words);
+    const roman = ['Chapter V/01.mp3', 'Chapter VIII/01.mp3', 'Chapter IX/01.mp3'];
+    expect(order(roman)).toEqual(roman);
+  });
+
+  test('takes a recording once that is there as an M4B and as MP3s', () => {
+    const lengths = { 'Alice.m4b': 5100, 'Chapter 1.mp3': 2990, 'Chapter 2.mp3': 2090 };
+    const kept = (hasEmbeddedChapters: boolean) =>
+      analyzeAudiobookEntries(
+        Object.keys(lengths).map((path) => ({ path, relativePath: path })),
+        {
+          trackMetadata: Object.fromEntries(
+            Object.entries(lengths).map(([path, duration]) => [
+              path,
+              { duration, hasEmbeddedChapters: hasEmbeddedChapters && path === 'Alice.m4b' },
+            ]),
+          ),
+        },
+      ).audioTracks.map(({ path }) => path);
+    expect(kept(true)).toEqual(['Alice.m4b']);
+    expect(kept(false)).toEqual(['Chapter 1.mp3', 'Chapter 2.mp3']);
   });
 
   test('prefers consistent disc/track tags over filename order', () => {
@@ -196,6 +249,11 @@ describe('audiobook auto-matcher', () => {
     );
   });
 
+  test('reads numbers in words past twenty', () => {
+    expect(extractChapterNumber('21 - Chapter Twenty-One.mp3')).toBe(21);
+    expect(extractChapterNumber('Chapter Thirty The Long Road')).toBe(30);
+  });
+
   test('takes the chapter over the part it is in', () => {
     expect(extractChapterNumber('part1_ch05.mp3')).toBe(5);
     expect(extractChapterNumber('Section 1 Chapter 12')).toBe(12);
@@ -312,5 +370,201 @@ describe('recordings cut differently from the book', () => {
       { ebookChapterId: 'c1', audioChapterId: 'a1', lastAudioChapterId: 'a3' },
       { ebookChapterId: 'c2', audioChapterId: 'a4', lastAudioChapterId: 'a6' },
     ]);
+  });
+});
+
+describe('how the files of a recording are organised', () => {
+  const chapters = [
+    { id: 'c1', title: 'CHAPTER I. Down the Rabbit-Hole', size: 16_000 },
+    { id: 'c2', title: 'CHAPTER II. The Pool of Tears', size: 30_000 },
+    { id: 'c3', title: 'CHAPTER III. A Caucus-Race and a Long Tale', size: 24_000 },
+    { id: 'c4', title: 'CHAPTER IV. Alice’s Evidence', size: 9000 },
+  ];
+  const plain = chapters.map(({ id, size }, i) => ({ id, size, label: `Chapter ${i + 1}` }));
+  const titled = [
+    { id: 'title', label: 'Title Page', size: 300 },
+    ...chapters.map(({ id, title, size }) => ({ id, size, label: title })),
+  ];
+
+  /** Takes files (path: seconds) through the steps of the pairing dialog; gives what each chapter plays. */
+  const pair = (
+    text: { id: string; label: string; size: number }[],
+    files: Record<string, number>,
+    markers: { title: string; start: number }[] = [],
+  ) => {
+    const entries = Object.keys(files).map((path, i) => ({
+      path,
+      relativePath: path,
+      size: 1000 + i,
+    }));
+    const sourceOf = (path: string) => (path.endsWith('.m4b') ? markers : []);
+    const chaptersByPath = new Map(
+      analyzeAudiobookEntries(entries).audioTracks.map(({ path, name, chapterFolder }) => [
+        path,
+        buildAudiobookChapters(path, name, files[path]!, sourceOf(path), undefined, chapterFolder),
+      ]),
+    );
+    const { audioTracks } = analyzeAudiobookEntries(entries, {
+      trackMetadata: Object.fromEntries(
+        entries.map(({ path }) => [
+          path,
+          { duration: files[path]!, hasEmbeddedChapters: sourceOf(path).length > 0 },
+        ]),
+      ),
+    });
+    const audio = audioTracks.flatMap(({ path }) => chaptersByPath.get(path)!);
+    const { mappings } = autoMatchAudiobookChapters(
+      text.map(({ id, label }) => ({ id, label, href: id })),
+      audio,
+      {
+        bookTitle: 'Alice’s Adventures in Wonderland',
+        chapterCharCounts: Object.fromEntries(text.map(({ id, size }) => [id, size])),
+      },
+    );
+    const indexOf = (id: string) => audio.findIndex((chapter) => chapter.id === id);
+    return Object.fromEntries(
+      mappings.map(({ ebookChapterId, audioChapterId, lastAudioChapterId }) => [
+        ebookChapterId,
+        audio
+          .slice(indexOf(audioChapterId), indexOf(lastAudioChapterId ?? audioChapterId) + 1)
+          .map(({ label }) => label),
+      ]),
+    );
+  };
+
+  test('one file named after the book is the whole book, though a chapter has the name as well', () => {
+    const text = [...titled, { id: 'license', label: 'THE FULL LICENSE', size: 45_000 }];
+    expect(pair(text, { 'alice.m4b': 5100 })).toEqual(
+      Object.fromEntries(text.map(({ id }) => [id, ['alice']])),
+    );
+    // The name of a chapter still goes to that chapter.
+    expect(pair(text, { 'Chapter 3.mp3': 1550 })).toEqual({ c3: ['Chapter 3'] });
+  });
+
+  test('markers with a title alone, after the credits, find chapters that have a number alone', () => {
+    const markers = [
+      { title: 'Opening Credits', start: 0 },
+      { title: 'Down the Rabbit-Hole', start: 30 },
+      { title: 'The Pool of Tears', start: 1060 },
+      { title: 'A Caucus-Race and a Long Tale', start: 3000 },
+      { title: 'Alice’s Evidence', start: 4550 },
+    ];
+    expect(pair(plain, { 'Alice.m4b': 5130 }, markers)).toMatchObject({
+      c2: ['The Pool of Tears'],
+      c3: ['A Caucus-Race and a Long Tale'],
+      c4: ['Alice’s Evidence'],
+    });
+  });
+
+  test('a folder for each chapter gives it all of its files', () => {
+    const files = {
+      'Alice/Chapter 1/01.mp3': 900,
+      'Alice/Chapter 1/02.mp3': 380,
+      'Alice/Chapter 2/01.mp3': 900,
+      'Alice/Chapter 2/02.mp3': 900,
+      'Alice/Chapter 2/03.mp3': 600,
+      'Alice/Chapter 3/01.mp3': 900,
+      'Alice/Chapter 3/02.mp3': 900,
+      'Alice/Chapter 3/03.mp3': 120,
+      'Alice/Chapter 4/01.mp3': 720,
+    };
+    const expected = {
+      c1: ['Chapter 1 - 01', 'Chapter 1 - 02'],
+      c2: ['Chapter 2 - 01', 'Chapter 2 - 02', 'Chapter 2 - 03'],
+      c3: ['Chapter 3 - 01', 'Chapter 3 - 02', 'Chapter 3 - 03'],
+      c4: ['Chapter 4 - 01'],
+    };
+    expect(pair(titled, files)).toEqual(expected);
+    expect(pair(plain, files)).toEqual(expected);
+  });
+
+  test('tracks of a disc that are a little shorter than the chapters are all played', () => {
+    const files = {
+      'CD1/01.mp3': 850,
+      'CD1/02.mp3': 850,
+      'CD1/03.mp3': 850,
+      'CD2/01.mp3': 850,
+      'CD2/02.mp3': 850,
+      'CD2/03.mp3': 850,
+    };
+    expect(pair(plain, files)).toEqual({
+      c1: ['01'],
+      c2: ['02', '03'],
+      c3: ['01', '02'],
+      c4: ['03'],
+    });
+  });
+
+  test('long parts named after the book are each read across several chapters', () => {
+    const text = Array.from({ length: 12 }, (_, i) => ({
+      id: `c${i + 1}`,
+      label: `CHAPTER ${i + 1}. Alice and the ${i % 2 ? 'Queen' : 'Rabbit'}`,
+      size: 16_000 + i,
+    }));
+    const parts = [1, 2, 3, 4].map((part) => `Alice - Part ${part} of 4`);
+    const files = Object.fromEntries(parts.map((part) => [`${part}.mp3`, 3100]));
+    expect(Object.values(pair(text, files))).toEqual(
+      parts.flatMap((part) => [[part], [part], [part]]),
+    );
+  });
+
+  test('long parts are not taken for chapters where a few short entries share a file', () => {
+    const sizes = [1372, 1372, 1372, 13_052, 12_427, 11_140, 15_536, 20_177];
+    const labels = ['Alice', 'Illustrations', 'Contents', 'I', 'II', 'III', 'IV', 'License'];
+    const text = labels.map((name, i) => ({
+      id: name,
+      label: /^[IV]+$/.test(name) ? `CHAPTER ${name}` : name,
+      size: sizes[i]!,
+    }));
+    const [one, two] = [['Part 1'], ['Part 2']];
+    expect(pair(text, { 'Part 1.mp3': 1377, 'Part 2.mp3': 2257 })).toEqual({
+      Alice: one,
+      Illustrations: one,
+      Contents: one,
+      I: one,
+      II: one,
+      III: two,
+      IV: two,
+      License: two,
+    });
+    // As many files as numbered chapters are one each, whatever is read before and after them.
+    const files = { '1.mp3': 640, '2.mp3': 736, '3.mp3': 1064, '4.mp3': 1193 };
+    const chapters = { I: ['1'], II: ['2'], III: ['3'], IV: ['4'] };
+    expect(pair(text, files)).toEqual(chapters);
+    expect(pair(text, { '0 - Opening.mp3': 8, ...files, '5 - Closing.mp3': 9 })).toEqual({
+      Contents: ['0 - Opening'],
+      ...chapters,
+      License: ['5 - Closing'],
+    });
+  });
+
+  test('many tracks that are all named after the book are shared out over the chapters', () => {
+    const files = Object.fromEntries(
+      Array.from({ length: 51 }, (_, i) => [`${String(i + 1).padStart(3, '0')} Alice.mp3`, 100]),
+    );
+    const played = pair(titled, files);
+    expect(played['c1']).toHaveLength(10);
+    expect(played['c2']).toHaveLength(20);
+    expect(played['c3']).toHaveLength(15);
+    expect(played['c4']).toHaveLength(6);
+  });
+
+  test('a letter after the number is a piece of the chapter', () => {
+    const files = {
+      'Chapter 01a.mp3': 700,
+      'Chapter 01b.mp3': 580,
+      'Chapter 02a.mp3': 1300,
+      'Chapter 02b.mp3': 1100,
+      'Chapter 03.mp3': 1920,
+      'Chapter 04.mp3': 720,
+    };
+    const expected = {
+      c1: ['Chapter 01a', 'Chapter 01b'],
+      c2: ['Chapter 02a', 'Chapter 02b'],
+      c3: ['Chapter 03'],
+      c4: ['Chapter 04'],
+    };
+    expect(pair(titled, files)).toEqual(expected);
+    expect(pair(plain, files)).toEqual(expected);
   });
 });

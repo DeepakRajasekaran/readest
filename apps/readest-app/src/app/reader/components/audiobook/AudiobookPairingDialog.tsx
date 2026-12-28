@@ -348,9 +348,15 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
       return;
     }
 
-    const openedFiles: File[] = [];
     const metadataByPath: Record<string, ParsedAudiobookFile> = {};
     const fileByPath = new Map<string, File>();
+    const discard = async (path: string) => {
+      const file = fileByPath.get(path);
+      if (!file) return;
+      await closeFiles([file]);
+      const tempPath = tempPathOf(path, file);
+      if (tempPath) await appService.deleteFile(tempPath, 'None').catch(() => {});
+    };
     try {
       for (let index = 0; index < preAnalysis.audioTracks.length; index += 1) {
         const track = preAnalysis.audioTracks[index]!;
@@ -361,9 +367,12 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
           }),
         );
         const file = track.file ?? (await appService.openFile(track.path, 'None'));
-        openedFiles.push(file);
         fileByPath.set(track.path, file);
-        metadataByPath[track.path] = await parseAudiobookFile(file, `audio-${firstIndex + index}`);
+        metadataByPath[track.path] = await parseAudiobookFile(
+          file,
+          `audio-${firstIndex + index}`,
+          track.chapterFolder,
+        );
       }
 
       // Re-run analyzer with parsed disc/track tags and embedded-chapter flags so sorting
@@ -408,6 +417,9 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
           }
         }
       }
+
+      // The same recording in another format is only known by its length, once it is read.
+      for (const { path } of finalAnalysis.duplicates) await discard(path);
 
       const nextFiles: PreparedImportFile[] = finalAnalysis.audioTracks.map((track) => {
         const file = fileByPath.get(track.path)!;
@@ -468,11 +480,7 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
       setMatchWarnings([...finalAnalysis.warnings, ...auto.warnings]);
       setStep('review');
     } catch (cause) {
-      await closeFiles(openedFiles);
-      for (const [path, file] of fileByPath) {
-        const tempPath = tempPathOf(path, file);
-        if (tempPath) await appService.deleteFile(tempPath, 'None').catch(() => {});
-      }
+      for (const path of fileByPath.keys()) await discard(path);
       setError(cause instanceof Error ? cause.message : _('Failed to read audiobook files.'));
     } finally {
       setBusyMessage('');

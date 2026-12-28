@@ -29,6 +29,7 @@ export const buildAudiobookChapters = (
   duration: number,
   sourceChapters: ChapterSource[],
   fallbackLabel?: string,
+  chapterFolder?: string,
 ): AudiobookChapter[] => {
   const starts = sourceChapters.map((chapter) => chapterTime(chapter.start, chapter.timeScale));
   const chapters = sourceChapters.flatMap((chapter, index) => {
@@ -54,11 +55,12 @@ export const buildAudiobookChapters = (
   });
 
   if (chapters.length) return chapters;
+  const label = fallbackLabel?.trim() || getBaseFilename(fileName);
   return [
     {
       id: `${fileId}:0`,
       fileId,
-      label: fallbackLabel?.trim() || getBaseFilename(fileName),
+      label: chapterFolder ? `${chapterFolder} - ${label}` : label,
       start: 0,
       end: duration,
     },
@@ -68,6 +70,7 @@ export const buildAudiobookChapters = (
 export const parseAudiobookFile = async (
   file: File,
   fileId: string,
+  chapterFolder?: string,
 ): Promise<ParsedAudiobookFile> => {
   // Keep the parser's sizeable codec graph out of the reader's initial chunk;
   // it is only needed after the user opens the pairing wizard and picks audio.
@@ -88,6 +91,7 @@ export const parseAudiobookFile = async (
     duration,
     metadata.format.chapters ?? [],
     metadata.common.title,
+    chapterFolder,
   );
 
   const title = metadata.common.album?.trim() || metadata.common.work?.trim() || undefined;

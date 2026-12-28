@@ -219,7 +219,7 @@ describe('AudiobookPairingDialog', () => {
 
     await screen.findByText('Review Chapter Mapping');
     expect(h.parseAudiobookFile).toHaveBeenCalledOnce();
-    expect(h.parseAudiobookFile).toHaveBeenCalledWith(missing, 'audio-2');
+    expect(h.parseAudiobookFile).toHaveBeenCalledWith(missing, 'audio-2', undefined);
     expect(screen.getByRole('button', { name: 'Audio for Chapter 1' }).textContent).toContain(
       'Episode 1',
     );
@@ -350,6 +350,43 @@ describe('AudiobookPairingDialog', () => {
 
       unmount();
       await waitFor(() => expect(deleteFile).toHaveBeenCalledTimes(2));
+    });
+
+    it('deletes the temporary copy of a recording that is there in another format too', async () => {
+      const seconds: Record<string, number> = { '1.mp3': 60, '2.mp3': 60, 'book.m4b': 120 };
+      const deleteFile = vi.fn(async () => {});
+      h.appService = {
+        appPlatform: 'tauri',
+        isAndroidApp: true,
+        isMobileApp: true,
+        openFile: async (path: string) => {
+          const name = path.split('/').at(-1)!;
+          return Object.assign(new File(['audio'], name), {
+            getNativeLocation: () => ({ path: `/data/cache/${name}` }),
+          });
+        },
+        deleteFile,
+        loadLibraryBooks: async () => [],
+      };
+      h.selectFiles.mockResolvedValue({
+        files: Object.keys(seconds).map((name) => ({ path: `content://audio/${name}`, name })),
+      });
+      h.parseAudiobookFile.mockImplementation(async ({ name }: File, id: string) => ({
+        id,
+        name,
+        duration: seconds[name],
+        chapters: [{ id: `${id}:0`, fileId: id, label: name, start: 0, end: seconds[name] }],
+      }));
+      const book = {
+        ...bookDoc,
+        sections: [],
+        splitTOCHref: (href: string) => [href],
+      } as unknown as BookDoc;
+      render(<AudiobookPairingDialog bookKey='book-hash-view' bookDoc={book} onClose={vi.fn()} />);
+      fireEvent.click(screen.getByRole('button', { name: /Select Audio File/ }));
+
+      await screen.findByText('Review Chapter Mapping');
+      expect(deleteFile.mock.calls).toEqual([['/data/cache/book.m4b', 'None']]);
     });
 
     it('asks for access to files before a folder is picked', async () => {

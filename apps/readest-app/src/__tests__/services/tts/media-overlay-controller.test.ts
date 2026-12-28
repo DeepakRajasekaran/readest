@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { getSentences } from 'foliate-js/tts.js';
 import { textWalker } from 'foliate-js/text-walker.js';
 
+import { TauriMediaSession } from '@/libs/mediaSession';
 import { TTSController } from '@/services/tts/TTSController';
+import { TTSMediaBridge } from '@/services/tts/ttsMediaBridge';
 import type { TTSClient, TTSMessageEvent } from '@/services/tts/TTSClient';
 import { MEDIA_OVERLAY_VOICE_ID } from '@/services/tts/mediaOverlay';
 import { useABSServerStore } from '@/store/absServerStore';
@@ -859,6 +861,84 @@ describe('paired audiobook transport', () => {
     expect(controller.getSectionIndex()).toBe(1);
     expect(controller.onSectionChange).toHaveBeenLastCalledWith(1);
     expect(startAt).toHaveBeenLastCalledWith(35);
+  });
+
+  describe('the media session after a jump', () => {
+    // No sentence mark follows a jump inside a chapter that isn't timed yet.
+    const startBound = async (state: 'playing' | 'paused') => {
+      const paired = await startPaired();
+      paired.seekWithin.mockImplementation(async (seconds) => {
+        paired.position.mockReturnValue(seconds);
+        return true;
+      });
+      const session = new TauriMediaSession();
+      session.setActive = vi.fn().mockResolvedValue(undefined);
+      session.updateMetadata = vi.fn().mockResolvedValue(undefined);
+      session.setActionHandler = vi.fn();
+      const push = vi.fn().mockResolvedValue(undefined);
+      session.updatePlaybackState = push;
+      paired.controller.state = state;
+      const bridge = new TTSMediaBridge(() => session);
+      await bridge.bind(paired.controller, {
+        bookKey: 'hash-paired',
+        title: 'Book',
+        author: 'Author',
+        coverImageUrl: null,
+        metadataMode: 'chapter',
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      push.mockClear();
+      const press = (name: string) =>
+        (
+          vi
+            .mocked(session.setActionHandler)
+            .mock.calls.find(([action]) => action === name)![1] as () => void
+        )();
+      return { ...paired, bridge, push, press };
+    };
+
+    test.each(['playing', 'paused'] as const)('gets the new time at once (%s)', async (state) => {
+      const { controller, bridge, push } = await startBound(state);
+
+      await controller.seekBy(30);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(push).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ playing: state === 'playing', position: 30000 }),
+      );
+
+      await controller.seekBy(-15);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(push).toHaveBeenLastCalledWith(expect.objectContaining({ position: 15000 }));
+      bridge.unbind();
+    });
+
+    test.each([
+      'playing',
+      'paused',
+    ] as const)('shows where its own chapter button landed (%s)', async (state) => {
+      const { bridge, push, press } = await startBound(state);
+
+      press('nexttrack');
+      await vi.waitFor(() =>
+        expect(push).toHaveBeenLastCalledWith(
+          expect.objectContaining({ playing: state === 'playing', position: 30000 }),
+        ),
+      );
+      bridge.unbind();
+    });
+
+    test('shows a chapter of another section its button landed in while paused', async () => {
+      const { controller, position, bridge, push, press } = await startBound('paused');
+      position.mockImplementation(() => (controller.getSectionIndex() === 2 ? 0 : 30));
+
+      press('nexttrack');
+      await vi.waitFor(() =>
+        expect(push).toHaveBeenLastCalledWith(
+          expect.objectContaining({ playing: false, position: 0 }),
+        ),
+      );
+      bridge.unbind();
+    });
   });
 
   test('suspend preserves the paused playback position instead of snapping back to 0:00', async () => {

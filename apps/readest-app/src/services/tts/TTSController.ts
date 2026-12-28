@@ -2186,6 +2186,7 @@ export class TTSController extends EventTarget {
       (await this.ttsClient.seekToChunkPosition?.(target.withinMediaSec))
     ) {
       this.#dispatchSeekLocation(range);
+      this.dispatchEvent(new CustomEvent('tts-seek'));
       return;
     }
     const isPlaying = this.state === 'playing';
@@ -2210,7 +2211,10 @@ export class TTSController extends EventTarget {
       this.ttsClient.setNextChunkPosition?.(target.withinMediaSec);
     }
     await this.#handleNavigationWithSSML(ssml, isPlaying);
-    if (!isPlaying) this.reapplyCurrentHighlight();
+    if (!isPlaying) {
+      this.reapplyCurrentHighlight();
+      this.dispatchEvent(new CustomEvent('tts-seek'));
+    }
   }
 
   // Move through the recording by a span of recording seconds. The timeline

@@ -140,6 +140,7 @@ export class TTSMediaBridge {
   #onSpeakMark: ((e: Event) => void) | null = null;
   #onStateChange: ((e: Event) => void) | null = null;
   #onRateChange: ((e: Event) => void) | null = null;
+  #onSeek: (() => void) | null = null;
   // A nexttrack/previoustrack from the car (or lock screen) makes the
   // controller stop() then advance a paragraph — a ~1s round trip. While it
   // is in flight the controller churns (stop -> transient paused, timeline
@@ -262,9 +263,16 @@ export class TTSMediaBridge {
       }
       void this.#updatePositionState();
     };
+    // Sent only once a jump has landed, so unlike a mark it is never a stray
+    // from the segment skipped from, and ends the hold paused as well.
+    this.#onSeek = () => {
+      this.#endSkip();
+      void this.#updatePositionState();
+    };
     controller.addEventListener('tts-speak-mark', this.#onSpeakMark);
     controller.addEventListener('tts-state-change', this.#onStateChange);
     controller.addEventListener('tts-rate-change', this.#onRateChange);
+    controller.addEventListener('tts-seek', this.#onSeek);
 
     void this.#loadArtwork(mediaSession, meta, bindingId);
     // Activation and listener registration both await native work. An
@@ -288,6 +296,9 @@ export class TTSMediaBridge {
       }
       if (this.#onRateChange) {
         this.#controller.removeEventListener('tts-rate-change', this.#onRateChange);
+      }
+      if (this.#onSeek) {
+        this.#controller.removeEventListener('tts-seek', this.#onSeek);
       }
       void notifyCarPlayState({ active: false });
     }
@@ -324,6 +335,7 @@ export class TTSMediaBridge {
     this.#onSpeakMark = null;
     this.#onStateChange = null;
     this.#onRateChange = null;
+    this.#onSeek = null;
     this.#lastSectionLabel = undefined;
     this.#previousSectionLabel = undefined;
     this.#pushArtwork = true;

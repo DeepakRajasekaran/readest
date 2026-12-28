@@ -1,9 +1,15 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import type { BookDoc } from '@/libs/document';
-import { loadSectionAlignment } from '@/services/audiobook/align/alignmentStore';
+import {
+  loadSectionAlignment,
+  loadTranscript,
+  transcriptName,
+} from '@/services/audiobook/align/alignmentStore';
+import { alignBook } from '@/services/audiobook/align/bookAligner';
 import { syncAudiobookText, type TextSyncInput } from '@/services/audiobook/align/textSync';
 import { tracksFromSidecars } from '@/services/audiobook/sidecars/sidecarTracks';
+import { getAudiobookTranscriptsDirectory } from '@/services/audiobook/storage';
 import {
   findPairedAudiobookSection,
   getPairedSectionAudioSpan,
@@ -12,6 +18,11 @@ import {
   narratedSectionAt,
 } from '@/services/tts/pairedAudiobook';
 import type { AudiobookAlignmentRef, AudiobookFile, PairedAudiobook } from '@/types/book';
+
+vi.mock('@/services/audiobook/align/bookAligner', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/services/audiobook/align/bookAligner')>();
+  return { ...original, alignBook: vi.fn(original.alignBook) };
+});
 
 const WORDS_PER_CHAPTER = 900;
 const SECONDS_PER_WORD = 0.5;
@@ -118,6 +129,7 @@ describe('syncAudiobookText', () => {
     storage = createStorage();
     refs = [];
     transcribe.mockClear();
+    vi.mocked(alignBook).mockClear();
   });
   /** What counts in the end: all chapters are timed again once the whole recording is heard. */
   const lastRefs = () => [...new Map(refs.map((ref) => [ref.sectionKey, ref])).values()];
@@ -141,6 +153,31 @@ describe('syncAudiobookText', () => {
     expect(await run({ transcriber: undefined })).toEqual({ sections: 4, isWhole: true });
     expect(refs).toHaveLength(4);
     expect(transcribe).not.toHaveBeenCalled();
+  });
+
+  test('goes through the chapters around what was just heard, not through the book', async () => {
+    await run();
+    const lengths = vi.mocked(alignBook).mock.calls.map(([sections]) => sections.length);
+    expect(lengths.length).toBeGreaterThan(4);
+    expect(Math.max(...lengths)).toBeLessThanOrEqual(2);
+  });
+
+  test('times a chapter that has pages after it which nobody reads', async () => {
+    const book = createBook();
+    book.sections[2]!.createDocument = async () => parse(chapterHtml(2) + chapterHtml(9));
+    await run({ book });
+    const second = lastRefs().find(({ sectionKey }) => sectionKey === 'ch2.xhtml');
+    expect(second!.spans[0]!.begin).toBeCloseTo(CHAPTER_SEC, 0);
+    expect(Math.abs(second!.spans[0]!.end - CHAPTER_SEC * 2)).toBeLessThan(5);
+  });
+
+  test('leaves alone what is timed already when the book is opened again', async () => {
+    await run();
+    const alignments = Object.fromEntries(refs.map((ref) => [ref.sectionKey, ref]));
+    refs = [];
+    const audiobook = createPairing({ alignments });
+    expect(await run({ audiobook })).toEqual({ sections: 4, isWhole: true });
+    expect(refs).toEqual([]);
   });
 
   test('hears nothing again when this device measures the recording a little longer', async () => {
@@ -221,6 +258,46 @@ describe('syncAudiobookText', () => {
     };
     return { files, transcriber };
   };
+
+  describe('a file of more than an hour', () => {
+    const { files, transcriber } = createFiles(['long.mp3'], () =>
+      [1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap(chapterWords),
+    );
+    const [file] = files as [AudiobookFile];
+    const audiobook = createPairing({ files });
+
+    test('is saved by the hour, so that each save is short', async () => {
+      await run({ audiobook, transcriber });
+      const saved = storage.writeFile.mock.calls
+        .map(([, , content]) => JSON.parse(content) as { covered?: [number, number][] })
+        .flatMap(({ covered }) => covered ?? []);
+      expect(Math.max(...saved.map(([from, to]) => to - from))).toBe(3600);
+
+      const { covered, words } = await loadTranscript(storage as never, 'hash', file);
+      expect(covered).toEqual([[0, file.duration]]);
+      expect(words).toHaveLength(WORDS_PER_CHAPTER * 9);
+    });
+
+    test('that was once saved whole keeps what was heard of it', async () => {
+      const heard = await transcriber!.transcribe(
+        file,
+        0,
+        file.duration,
+        new AbortController().signal,
+      );
+      const words = heard.filter(({ start }) => start < 1800 || start >= 2700);
+      const path = `${getAudiobookTranscriptsDirectory('hash')}/${transcriptName(file)}`;
+      const covered = [
+        [0, 1800],
+        [2700, file.duration],
+      ];
+      storage.files.set(path, JSON.stringify({ words, covered }));
+      const listen = vi.fn(transcriber!.transcribe);
+      await run({ audiobook, transcriber: { ...transcriber!, transcribe: listen } });
+      expect(listen.mock.calls.map(([, begin]) => begin)).toEqual([1800, 1980, 2160, 2340, 2520]);
+      expect((await loadTranscript(storage as never, 'hash', file)).words).toEqual(heard);
+    });
+  });
 
   test('goes on with files that have the same name and length in every folder', async () => {
     const { files, transcriber } = createFiles(

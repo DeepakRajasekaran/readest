@@ -3,6 +3,7 @@ import { describe, expect, test } from 'vitest';
 import {
   alignBook,
   type BookTextSection,
+  PhraseIndex,
   type TranscribedTrack,
 } from '@/services/audiobook/align/bookAligner';
 import {
@@ -65,6 +66,34 @@ const createTrack = (audioHref: string, texts: string[]): TranscribedTrack => {
 
 const wordCount = (text: string) => text.split(' ').length;
 
+describe('PhraseIndex', () => {
+  const texts = createBook(20, 60).map(({ text }) => text);
+  const page = 'Three more words, and nobody else has them.';
+  const createIndex = (...others: string[]) => {
+    const index = new PhraseIndex();
+    for (const text of [...texts, ...others]) index.add(text);
+    return index;
+  };
+
+  test('finds the chapters that what was heard is in, but for one word in ten', () => {
+    const index = createIndex(page);
+    expect(index.find(read([texts[7]!]).slice(200, 400))).toEqual([7]);
+    const turn = [...read([texts[7]!]).slice(-100), ...read([texts[8]!]).slice(0, 100)];
+    expect(index.find(turn)).toEqual([7, 8]);
+    expect(index.find(read([page], 0))).toEqual([texts.length]);
+    expect(index.find(read(createBook(1, 60, 8).map(({ text }) => text)))).toEqual([]);
+  });
+
+  test('finds a chapter that is there twice, and none by what is said in all of them', () => {
+    expect(createIndex(texts[7]!).find(read([texts[7]!]))).toEqual([7, texts.length]);
+    const refrain =
+      'and so it was that they all went home again before the night came down on them';
+    const index = new PhraseIndex();
+    for (const text of texts) index.add(`${text} ${refrain}`);
+    expect(index.find(read([refrain], 0))).toEqual([]);
+  });
+});
+
 describe('alignBook', () => {
   const book = createBook(5, 40);
   const texts = book.map(({ text }) => text);
@@ -112,6 +141,24 @@ describe('alignBook', () => {
       ['4.mp3'],
       ['5.mp3'],
     ]);
+  });
+
+  test('gives a chapter the heading said before it, also when the one before it is timed', () => {
+    const track = createTrack('book.mp3', [texts[0]!, 'here begins the second chapter', texts[1]!]);
+    const end = wordCount(texts[0]!) * SECONDS_PER_WORD;
+    const timed = [{ audioHref: 'book.mp3', begin: 0, end }];
+    const [alignment] = alignBook([book[1]!], [track], { ...options, timed });
+    expect(alignment!.spans[0]!.begin).toBe(end);
+  });
+
+  test('is not misled by an opening line that is only heard clearly when it is said again', () => {
+    const line = 'come and join the dance they sang.';
+    const words = texts[0]!.split(' ');
+    const text = [line, ...words.slice(0, 80), line, ...words.slice(80)].join(' ');
+    const heard = createTrack('book.mp3', [text.replace(line, 'xyzzy '.repeat(7).trim())]);
+    const [alignment] = alignBook([{ key: 'ch1', text }], [heard], options);
+    expect(alignment!.spans[0]!.begin).toBe(0);
+    expect(alignment!.segments.length).toBeGreaterThan(38);
   });
 
   test('follows a chapter from one file into the next', () => {

@@ -69,13 +69,17 @@ const intToWords = (num: number): string => {
   return String(num);
 };
 
-export const normalizeToken = (raw: string): string => {
-  const cleaned = raw
-    .toLowerCase()
+const cleanToken = (token: string): string =>
+  token
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/['’]s\b/g, 's')
     .replace(/[^\p{L}\p{N}]+/gu, '');
+
+export const normalizeToken = (raw: string): string => {
+  const lower = raw.toLowerCase();
+  // Most words are plain, and a book has a million of them.
+  const cleaned = /^[a-z]+$/.test(lower) ? lower : cleanToken(lower);
   if (!cleaned) return '';
   if (cleaned in ABBREVIATIONS) return ABBREVIATIONS[cleaned]!;
   if (/^\d{1,2}$/.test(cleaned)) return intToWords(Number.parseInt(cleaned, 10));
@@ -212,7 +216,7 @@ const uniqueGrams = (norms: string[], from: number, to: number, size: number) =>
 };
 
 /** The longest run of pairs that moves forward in both texts. */
-const longestForwardChain = (pairs: TokenPair[]): TokenPair[] => {
+export const longestForwardChain = (pairs: TokenPair[]): TokenPair[] => {
   const tails: number[] = [];
   const previous = new Int32Array(pairs.length).fill(-1);
   for (const [i, [, heard]] of pairs.entries()) {

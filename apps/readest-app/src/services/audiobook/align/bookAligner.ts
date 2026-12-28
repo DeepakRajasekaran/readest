@@ -2,6 +2,7 @@ import type { AudiobookAlignmentSource, AudiobookAlignmentSpan } from '@/types/b
 import type { AlignedSectionSegment, AlignmentFile, TimedWord } from '../sidecars/types';
 import {
   alignTokens,
+  longestForwardChain,
   sentenceBoundaries,
   sentenceEnd,
   tokenizeTextWithOffsets,
@@ -25,6 +26,8 @@ export interface BookTextSection {
 export interface AlignBookOptions {
   bookHash: string;
   source: AudiobookAlignmentSource;
+  /** Where other sections are read, if that is known already. */
+  timed?: AudiobookAlignmentSpan[];
 }
 
 interface TranscriptWord {
@@ -89,6 +92,74 @@ const indexSection = ({ key, text }: BookTextSection): IndexedSection => {
   return { key, text, tokens, norms: tokens.map(({ norm }) => norm) };
 };
 
+/** How many phrases of a section, of so many words, it takes to look for it where they are heard. */
+const minHits = (wordCount: number): number => Math.min(3, Math.max(1, wordCount / 20));
+
+// A phrase and the number of a section it is in are one number, which sorts by the phrase.
+const MAX_SECTIONS = 2 ** 20;
+// One that more sections have says nothing about where in the book it is.
+const MAX_PHRASE_SECTIONS = 3;
+// Of a section with more words, one phrase in four is enough to know it by.
+const MAX_WORDS_WITH_ALL = 500;
+
+const phraseKeys = (norms: string[]): number[] => {
+  const hashes = norms.map((norm) => {
+    let hash = 0;
+    for (let at = 0; at < norm.length; at += 1) hash = Math.imul(hash, 31) + norm.charCodeAt(at);
+    return hash;
+  });
+  return Array.from({ length: Math.max(0, norms.length - GRAM + 1) }, (_, i) => {
+    let key = 0;
+    for (let k = 0; k < GRAM; k += 1) key = Math.imul(key ^ hashes[i + k]!, 0x01000193);
+    return (key >>> 0) * MAX_SECTIONS;
+  });
+};
+
+/**
+ * Tells which sections some heard words can be in, without going through the
+ * text of the book again: a long one has a million words.
+ */
+export class PhraseIndex {
+  #keys: number[][] = [];
+  #sorted: Float64Array | null = null;
+  readonly wordCounts: number[] = [];
+
+  add(text: string): void {
+    const norms = tokenizeTextWithOffsets(text).map(({ norm }) => norm);
+    const keys = phraseKeys(norms);
+    // Chosen by the phrase, not by its place: the same ones in every section that has them.
+    const known =
+      norms.length > MAX_WORDS_WITH_ALL
+        ? keys.filter((key) => (key / MAX_SECTIONS) % 4 === 0)
+        : keys;
+    this.#keys.push(known.map((key) => key + this.wordCounts.length));
+    this.wordCounts.push(norms.length);
+  }
+
+  /** The numbers of the sections, in the order they were added. */
+  find(words: TimedWord[]): number[] {
+    this.#sorted ??= Float64Array.from(this.#keys.splice(0).flat()).sort();
+    const sorted = this.#sorted;
+    const hits = this.wordCounts.map(() => 0);
+    const norms = words.flatMap(({ text }) =>
+      tokenizeTextWithOffsets(text).map(({ norm }) => norm),
+    );
+    for (const key of phraseKeys(norms)) {
+      let low = 0;
+      let high = sorted.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (sorted[middle]! < key) low = middle + 1;
+        else high = middle;
+      }
+      const sections = new Set<number>();
+      for (; sorted[low]! < key + MAX_SECTIONS; low += 1) sections.add(sorted[low]! - key);
+      if (sections.size <= MAX_PHRASE_SECTIONS) for (const section of sections) hits[section]! += 1;
+    }
+    return [...hits.keys()].filter((i) => hits[i]! >= minHits(this.wordCounts[i]!));
+  }
+}
+
 const flattenTracks = (tracks: TranscribedTrack[]): TranscriptWord[] =>
   tracks.flatMap(({ words }, track) =>
     words.flatMap(({ text, start, end }) => {
@@ -136,14 +207,18 @@ const locate = (
     const at = transcript.get(gramAt(norms, i));
     if (at !== undefined && at >= 0) hits.push({ token: i, at });
   }
-  if (hits.length < Math.min(3, Math.max(1, norms.length / 20))) return null;
+  if (hits.length < minHits(norms.length)) return null;
   // A phrase quoted elsewhere in the book lands far from the others.
   const center = median(hits.map(({ token, at }) => at - token));
   const slack = Math.max(50, norms.length * 0.3);
   const near = hits.filter(({ token, at }) => Math.abs(at - token - center) <= slack);
-  if (!near.length) return null;
-  const first = near.reduce((a, b) => (a.at <= b.at ? a : b));
-  const last = near.reduce((a, b) => (a.at >= b.at ? a : b));
+  // One that is repeated nearby is out of order.
+  const chain = longestForwardChain(near.map(({ token, at }) => [token, at]));
+  if (!chain.length) return null;
+  const [first, last] = [chain[0]!, chain.at(-1)!].map(([token, at]) => ({ token, at })) as [
+    PhraseHit,
+    PhraseHit,
+  ];
   // The rest of the section before its first hit and after its last one.
   const before = Math.min(first.token, MAX_EDGE_WORDS);
   const after = Math.min(norms.length - last.token, MAX_EDGE_WORDS);
@@ -214,7 +289,11 @@ const alignSection = (
  * between sentences instead of seeking over them, and give a section the
  * spoken heading in front of it.
  */
-const closeGaps = (sections: AlignedSection[], tracks: TranscribedTrack[]): void => {
+const closeGaps = (
+  sections: AlignedSection[],
+  tracks: TranscribedTrack[],
+  timed: AudiobookAlignmentSpan[],
+): void => {
   const byTrack = new Map<number, AlignedSection['segments']>();
   const opensSection = new Set<AlignedSectionSegment>();
   for (const { segments } of sections) {
@@ -229,8 +308,12 @@ const closeGaps = (sections: AlignedSection[], tracks: TranscribedTrack[]): void
   }
   for (const [track, segments] of byTrack) {
     segments.sort((a, b) => a.clipBegin - b.clipBegin);
+    const others = timed.filter(({ audioHref }) => audioHref === tracks[track]!.audioHref);
     let end = 0;
     for (const [i, segment] of segments.entries()) {
+      for (const other of others) {
+        if (other.begin < segment.clipBegin) end = Math.max(end, other.end);
+      }
       const lead = segment.clipBegin - end;
       const previous = segments[i - 1];
       if (previous && !opensSection.has(segment)) {
@@ -314,7 +397,7 @@ export const alignBook = (
     if (result && result.matchedRatio >= MIN_MATCHED_RATIO) aligned.push(result);
   }
 
-  closeGaps(aligned, tracks);
+  closeGaps(aligned, tracks, options.timed ?? []);
 
   return aligned.map(({ section, segments, matchedRatio }) => {
     const timed = segments.map(({ track, ...segment }) => ({

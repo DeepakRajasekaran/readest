@@ -56,7 +56,7 @@ import SideBar from './sidebar/SideBar';
 import Notebook from './notebook/Notebook';
 import LocalSendManager from '@/components/localsend/LocalSendManager';
 import BooksGrid from './BooksGrid';
-import AudiobookPairingDialog from './audiobook/AudiobookPairingDialog';
+import AudiobookPairingDialog, { type AudiobookPick } from './audiobook/AudiobookPairingDialog';
 import HardcoverLinkDialog from './hardcover/HardcoverLinkDialog';
 import PageboundLinkDialog from './pagebound/PageboundLinkDialog';
 import NeoDBLinkDialog from './neodb/NeoDBLinkDialog';
@@ -107,6 +107,7 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
   const settingsDialogBookKey = useSettingsStore((s) => s.settingsDialogBookKey);
   const [showDetailsBook, setShowDetailsBook] = useState<Book | null>(null);
   const [audiobookBookKey, setAudiobookBookKey] = useState<string | null>(null);
+  const [audiobookPick, setAudiobookPick] = useState<AudiobookPick>();
   const [hardcoverLinkBookKey, setHardcoverLinkBookKey] = useState<string | null>(null);
   const [pageboundLinkBookKey, setPageboundLinkBookKey] = useState<string | null>(null);
   const [neodbLinkBookKey, setNeoDBLinkBookKey] = useState<string | null>(null);
@@ -211,8 +212,10 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
 
   useEffect(() => {
     const handleManageAudiobook = (event: CustomEvent) => {
-      const detail = event.detail as { bookKey?: string } | undefined;
-      if (detail?.bookKey) setAudiobookBookKey(detail.bookKey);
+      const detail = event.detail as { bookKey?: string; pick?: AudiobookPick } | undefined;
+      if (!detail?.bookKey) return;
+      setAudiobookBookKey(detail.bookKey);
+      setAudiobookPick(detail.pick);
     };
     const handleLinkHardcoverBook = (event: CustomEvent) => {
       const detail = event.detail as { bookKey?: string } | undefined;
@@ -649,6 +652,7 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
           <AudiobookPairingDialog
             bookKey={audiobookBookKey}
             bookDoc={getBookData(audiobookBookKey)!.bookDoc!}
+            pick={audiobookPick}
             onClose={() => setAudiobookBookKey(null)}
           />
         )}

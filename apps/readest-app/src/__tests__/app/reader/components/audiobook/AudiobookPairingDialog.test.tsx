@@ -1,12 +1,14 @@
 // @vitest-environment happy-dom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { type ReactNode, StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import AudiobookPairingDialog from '@/app/reader/components/audiobook/AudiobookPairingDialog';
 import type { BookDoc } from '@/libs/document';
+import { saveTranscriptionConfig } from '@/services/audiobook/align/transcribe';
 import { useAudiobookTextSyncStore } from '@/store/audiobookTextSyncStore';
 import type { AudiobookChapter, PairedAudiobook } from '@/types/book';
+import { eventDispatcher } from '@/utils/event';
 
 const h = vi.hoisted(() => {
   const chapters: AudiobookChapter[] = Array.from({ length: 300 }, (_, index) => ({
@@ -43,6 +45,7 @@ const h = vi.hoisted(() => {
     saveConfig: vi.fn(),
     previewStop: vi.fn(),
     requestStoragePermission: vi.fn(),
+    ttsEnabled: false,
   };
 });
 
@@ -85,6 +88,7 @@ vi.mock('@/store/readerStore', () => ({
     getState: () => ({
       getViewSettings: vi.fn(),
       setViewSettings: vi.fn(),
+      getViewState: () => ({ ttsEnabled: h.ttsEnabled }),
     }),
   },
 }));
@@ -127,9 +131,13 @@ describe('AudiobookPairingDialog', () => {
     h.parseAudiobookFile.mockReset();
     h.saveConfig.mockReset();
     h.previewStop.mockReset();
+    h.ttsEnabled = false;
   });
 
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+  });
 
   it('identifies the ebook on the first pairing step', () => {
     h.config.audiobook = undefined;
@@ -298,8 +306,6 @@ describe('AudiobookPairingDialog', () => {
       );
 
       fireEvent.click(screen.getByRole('button', { name: /Select Audio File/ }));
-      await screen.findByText('Review Chapter Mapping');
-      fireEvent.click(screen.getByText('Pair Audiobook'));
       await waitFor(() => expect(onClose).toHaveBeenCalled());
 
       const saved = h.saveConfig.mock.calls[0]![2].audiobook as PairedAudiobook;
@@ -312,6 +318,7 @@ describe('AudiobookPairingDialog', () => {
     });
 
     it('keeps the temporary copies while the tracks are put in order', async () => {
+      saveTranscriptionConfig({ mode: 'off' });
       const deleteFile = vi.fn(async () => {});
       h.appService = {
         appPlatform: 'tauri',
@@ -353,6 +360,7 @@ describe('AudiobookPairingDialog', () => {
     });
 
     it('deletes the temporary copy of a recording that is there in another format too', async () => {
+      saveTranscriptionConfig({ mode: 'off' });
       const seconds: Record<string, number> = { '1.mp3': 60, '2.mp3': 60, 'book.m4b': 120 };
       const deleteFile = vi.fn(async () => {});
       h.appService = {
@@ -406,6 +414,121 @@ describe('AudiobookPairingDialog', () => {
 
       expect((await screen.findByRole('alert')).textContent).toMatch(/access to all files/);
       expect(selectDirectory).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('picked in the Read Aloud player', () => {
+    const speak = vi.fn();
+    const book = {
+      toc: bookDoc.toc!.slice(0, 2),
+      sections: [],
+      splitTOCHref: (href: string) => [href],
+    } as unknown as BookDoc;
+    const pickFiles = (...names: string[]) => {
+      h.selectFiles.mockResolvedValue({
+        files: names.map((name) => ({ file: new File(['a'], name) })),
+      });
+      h.parseAudiobookFile.mockImplementation(async (file: File, id: string) => ({
+        id,
+        name: file.name,
+        duration: 60,
+        chapters: [{ id: `${id}:0`, fileId: id, label: file.name, start: 0, end: 60 }],
+      }));
+    };
+    const onClose = vi.fn();
+    const open = (pick?: 'folder' | 'files') =>
+      render(
+        <StrictMode>
+          <AudiobookPairingDialog
+            bookKey='book-hash-view'
+            bookDoc={book}
+            pick={pick}
+            onClose={onClose}
+          />
+        </StrictMode>,
+      );
+
+    beforeEach(() => {
+      h.config.audiobook = undefined;
+      h.saveConfig.mockResolvedValue(undefined);
+      h.requestStoragePermission.mockReset().mockResolvedValue(true);
+      h.appService = {
+        appPlatform: 'tauri',
+        createDir: vi.fn(),
+        writeFile: vi.fn(),
+        deleteFile: vi.fn(),
+        selectDirectory: vi.fn().mockResolvedValue(''),
+        loadLibraryBooks: async () => [],
+      };
+      onClose.mockReset();
+      speak.mockReset();
+      eventDispatcher.on('tts-speak', speak);
+    });
+    afterEach(() => eventDispatcher.off('tts-speak', speak));
+
+    it('opens the folder picker by itself, once', async () => {
+      open('folder');
+      await waitFor(() => expect(h.appService!['selectDirectory']).toHaveBeenCalled());
+      expect(h.appService!['selectDirectory']).toHaveBeenCalledOnce();
+      expect(h.selectFiles).not.toHaveBeenCalled();
+    });
+
+    it('pairs what was picked and goes on reading with it, without another step', async () => {
+      pickFiles('Chapter 1.mp3', 'Chapter 2.mp3');
+      open('files');
+
+      await waitFor(() => expect(speak).toHaveBeenCalled());
+      expect(speak.mock.calls[0]![0].detail).toEqual({ bookKey: 'book-hash-view' });
+      expect(onClose).toHaveBeenCalledOnce();
+      const saved = h.saveConfig.mock.calls[0]![2].audiobook as PairedAudiobook;
+      expect(saved.mappings).toEqual([
+        { ebookChapterId: 'chapter-1.xhtml', audioChapterId: 'audio-0:0' },
+        { ebookChapterId: 'chapter-2.xhtml', audioChapterId: 'audio-1:0' },
+      ]);
+    });
+
+    it('shows the match when it could not be saved', async () => {
+      pickFiles('Chapter 1.mp3', 'Chapter 2.mp3');
+      h.saveConfig.mockRejectedValueOnce(new Error('No space left'));
+      open('files');
+
+      expect((await screen.findByRole('alert')).textContent).toBe('No space left');
+      expect(speak).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText('Pair Audiobook'));
+      await waitFor(() => expect(speak).toHaveBeenCalled());
+    });
+
+    it('asks about a doubtful match where the text is not timed to correct it', async () => {
+      saveTranscriptionConfig({ mode: 'off' });
+      pickFiles('a.mp3', 'b.mp3');
+      open('files');
+
+      await screen.findByText('Review Chapter Mapping');
+      expect(h.saveConfig).not.toHaveBeenCalled();
+    });
+
+    it('asks before it replaces a recording', async () => {
+      h.config.audiobook = h.association;
+      pickFiles('Chapter 1.mp3', 'Chapter 2.mp3');
+      open();
+      fireEvent.click(screen.getByRole('button', { name: 'Replace Audio' }));
+      fireEvent.click(screen.getByRole('button', { name: /Select Audio File/ }));
+
+      await screen.findByText('Review Chapter Mapping');
+      expect(h.saveConfig).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      true,
+      false,
+    ])('from the menu, reads on only if it was reading: %s', async (reading) => {
+      h.ttsEnabled = reading;
+      pickFiles('Chapter 1.mp3', 'Chapter 2.mp3');
+      open();
+      fireEvent.click(screen.getByRole('button', { name: /Select Audio File/ }));
+
+      await waitFor(() => expect(onClose).toHaveBeenCalled());
+      expect(speak).toHaveBeenCalledTimes(reading ? 1 : 0);
     });
   });
 

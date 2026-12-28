@@ -78,8 +78,9 @@ vi.mock('@/store/settingsStore', () => ({
 }));
 
 const getBookData = vi.fn();
+const getConfig = vi.fn();
 vi.mock('@/store/bookDataStore', () => ({
-  ...bookDataStoreHooks(() => ({ getBookData })),
+  ...bookDataStoreHooks(() => ({ getBookData, getConfig })),
 }));
 
 const saveViewSettings = vi.fn();
@@ -152,6 +153,7 @@ import TTSPlayerSheet from '@/app/reader/components/tts/TTSPlayerSheet';
 import type { Speech } from '@/services/tts/roleVoices';
 import { TTSUtils } from '@/services/tts/TTSUtils';
 import type { TTSCharacter } from '@/services/tts/types';
+import { useAudiobookTextSyncStore } from '@/store/audiobookTextSyncStore';
 import { eventDispatcher } from '@/utils/event';
 
 const waitFor = <T,>(callback: () => T | Promise<T>) =>
@@ -276,6 +278,57 @@ describe('TTSPlayerSheet', () => {
 
     expect(onHighlight).toHaveBeenCalledOnce();
     expect(props.onTogglePlay).not.toHaveBeenCalled();
+  });
+
+  describe('the audiobook', () => {
+    const onManage = vi.fn();
+    beforeEach(() => {
+      eventDispatcher.on('manage-audiobook', onManage);
+      getBookData.mockReturnValue({
+        book: { title: 'Alice', format: 'EPUB' },
+        bookDoc: { toc: [1] },
+      });
+    });
+    afterEach(() => {
+      eventDispatcher.off('manage-audiobook', onManage);
+      getConfig.mockReset();
+      useAudiobookTextSyncStore.setState({ syncs: {} });
+    });
+
+    test.each([
+      ['Select Audio Folder', 'folder'],
+      ['Select Audio File(s)', 'files'],
+    ])('%s opens its picker right from the player', (name, pick) => {
+      const props = makeProps();
+      render(<TTSPlayerSheet {...props} />);
+
+      fireEvent.click(screen.getByRole('button', { name }));
+
+      expect(props.onClose).toHaveBeenCalledOnce();
+      expect(onManage.mock.calls[0]![0].detail).toEqual({ bookKey: 'b1', pick });
+    });
+
+    test('a paired one shows how far its text is, and opens to be managed', () => {
+      getConfig.mockReturnValue({ audiobook: { files: [], chapters: [], mappings: [] } });
+      useAudiobookTextSyncStore.setState({ syncs: { b1: { status: 'running', ratio: 0.125 } } });
+      render(<TTSPlayerSheet {...makeProps()} />);
+
+      expect(screen.queryByRole('button', { name: 'Select Audio Folder' })).toBeNull();
+      const manage = screen.getByRole('button', { name: /Manage Audiobook/ });
+      expect(manage.textContent).toContain('Listening to the audiobook: 12%');
+      fireEvent.click(manage);
+      expect(onManage.mock.calls[0]![0].detail).toEqual({ bookKey: 'b1' });
+    });
+
+    test('a book without chapters to pair has none', () => {
+      getBookData.mockReturnValue({
+        book: { title: 'Scan', format: 'PDF' },
+        bookDoc: { toc: [1] },
+      });
+      render(<TTSPlayerSheet {...makeProps()} />);
+
+      expect(screen.queryByRole('button', { name: 'Select Audio Folder' })).toBeNull();
+    });
   });
 
   test('opened while the clients initialize, it loads the voices once they are ready', async () => {

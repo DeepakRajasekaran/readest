@@ -87,18 +87,24 @@ highlighting once its text is synced (see **Text sync** below).
 
 ### Pairing a separate audiobook
 
-The pairing wizard follows Continuum's anchor-and-review flow:
-
-1. Open a reflowable EPUB's book menu and choose **Pair Audiobook**.
-2. Choose a folder or a single audio file, or, when an Audiobookshelf server is
-   configured, one of its audiobooks to stream instead. A folder can hold one
-   file, a file per chapter, discs in subfolders or parts cut anywhere. Files
-   beside the audio that time it (cue sheets, SRT, VTT, SMIL) are read too.
+1. In a reflowable EPUB, choose **Select Audio Folder** or **Select Audio
+   File(s)** in the Read Aloud player, or **Pair Audiobook** in the book menu.
+2. Pick a folder or audio files, or, from the book menu when an Audiobookshelf
+   server is configured, one of its audiobooks to stream instead. A folder can
+   hold one file, a file or a folder per chapter, discs in subfolders or parts cut
+   anywhere. A second copy, also one in another format, is left out. Files beside
+   the audio that time it (cue sheets, SRT, VTT, SMIL) are read too.
 3. Readest matches the recording to the book by titles and numbers, and by
    length where the recording isn't cut at the book's chapters
-   (`src/services/audiobook/autoMatch.ts`). Review the rows and correct any.
+   (`src/services/audiobook/autoMatch.ts`). The match is saved at once: the text
+   sync finds where each section is read whatever it was matched with. The rows
+   are shown to review first when the recording replaces another, or when the
+   match is unsure and transcription is off.
 4. Pairing starts the text sync, and sets the book's speed to 1x, the narrator's
-   own pace.
+   own pace. If Read Aloud was on, it goes on with the recording.
+
+**Manage Audiobook**, in the same places, shows how far the sync is and corrects
+the mapping.
 
 ### Text sync
 

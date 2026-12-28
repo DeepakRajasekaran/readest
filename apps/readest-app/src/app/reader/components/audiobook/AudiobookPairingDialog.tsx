@@ -81,9 +81,13 @@ import AudiobookTextSyncCard from './AudiobookTextSyncCard';
 
 type WizardStep = 'summary' | 'select' | 'abs' | 'anchor' | 'review';
 
+export type AudiobookPick = 'folder' | 'files';
+
 interface AudiobookPairingDialogProps {
   bookKey: string;
   bookDoc: BookDoc;
+  /** What the reader chose to select in the Read Aloud player: its picker opens at once. */
+  pick?: AudiobookPick;
   onClose: () => void;
 }
 
@@ -143,7 +147,12 @@ const nativeFilePath = (file: File): string | undefined => {
   return getNativeLocation?.call(file).path;
 };
 
-const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingDialogProps) => {
+const AudiobookPairingDialog = ({
+  bookKey,
+  bookDoc,
+  pick,
+  onClose,
+}: AudiobookPairingDialogProps) => {
   const _ = useTranslation();
   const { envConfig, appService } = useEnv();
   const { settings } = useSettingsStore();
@@ -170,6 +179,8 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
   const [matchWarnings, setMatchWarnings] = useState<string[]>([]);
   // The prepared files are added to the saved pairing rather than replacing it.
   const [addingAudio, setAddingAudio] = useState(false);
+  // Prepared files that are paired as they were matched, without a review.
+  const [matchedFiles, setMatchedFiles] = useState<PreparedImportFile[] | null>(null);
   const [absBooks, setAbsBooks] = useState<Book[]>([]);
   const [absQuery, setAbsQuery] = useState('');
   const [selectedEbookChapterId, setSelectedEbookChapterId] = useState('');
@@ -478,7 +489,12 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
       giveMappings(auto.mappings);
       setConfidenceByEbookId(auto.confidenceByEbookId);
       setMatchWarnings([...finalAnalysis.warnings, ...auto.warnings]);
-      setStep('review');
+      // Timing the text finds where each section is read, whatever it was matched with.
+      const isSure =
+        loadTranscriptionConfig(appService).mode !== 'off' ||
+        Object.values(auto.confidenceByEbookId).every((confidence) => confidence === 'high');
+      if (isSure && !association) setMatchedFiles(nextFiles);
+      else setStep('review');
     } catch (cause) {
       for (const path of fileByPath.keys()) await discard(path);
       setError(cause instanceof Error ? cause.message : _('Failed to read audiobook files.'));
@@ -705,6 +721,7 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
     if (!appService || !book) return;
     setError('');
     setBusyMessage(_('Saving audiobook'));
+    const isReading = !!pick || useReaderStore.getState().getViewState(bookKey)?.ttsEnabled;
     try {
       await eventDispatcher.dispatch('tts-stop', { bookKey });
       await previewPlayerRef.current?.stop();
@@ -759,6 +776,8 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
       if (!nextAssociation) throw new Error(_('Select audiobook files before saving.'));
       eventDispatcher.dispatch('toast', {
         type: 'info',
+        // Longer than a phone's one line.
+        className: 'whitespace-normal!',
         message:
           preparedFiles.length > 0 && loadTranscriptionConfig(appService).mode !== 'off'
             ? _('Audiobook paired. Highlighting is being prepared in the background.')
@@ -768,12 +787,30 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
         void startTextSync({ envConfig, appService, bookKey, bookDoc });
       }
       onClose();
+      // Goes on with the recording.
+      if (isReading) void eventDispatcher.dispatch('tts-speak', { bookKey });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : _('Failed to save the audiobook.'));
+      setStep('review');
     } finally {
       setBusyMessage('');
     }
   };
+
+  useEffect(() => {
+    if (matchedFiles) void savePairing();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [matchedFiles]);
+
+  // Cleared as it is used: in development, React runs this twice.
+  const pickRef = useRef(pick);
+  useEffect(() => {
+    const picked = pickRef.current;
+    pickRef.current = undefined;
+    if (picked === 'folder') void prepareSelectedFolder();
+    else if (picked === 'files') void prepareSelectedFiles();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const removePairing = async () => {
     if (!appService || !book || !association) return;

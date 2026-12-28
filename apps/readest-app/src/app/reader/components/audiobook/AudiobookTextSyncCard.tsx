@@ -51,6 +51,24 @@ const SettingsField = ({
   </label>
 );
 
+/** How far the text of a paired audiobook is timed. */
+export const TextSyncStatus = ({
+  bookKey,
+  audiobook,
+}: Pick<AudiobookTextSyncCardProps, 'bookKey' | 'audiobook'>) => {
+  const _ = useTranslation();
+  const sync = useAudiobookTextSyncStore((state) => state.syncs[bookKey.split('-')[0]!]);
+  const syncedCount = Object.keys(audiobook.alignments ?? {}).length;
+  const percent = Math.floor((sync?.ratio ?? 0) * 100);
+  return sync?.status === 'running'
+    ? sync.isDownloading
+      ? _('Downloading the speech model: {{percent}}%', { percent })
+      : _('Listening to the audiobook: {{percent}}%', { percent })
+    : syncedCount > 0
+      ? _('Highlighting works in {{count}} section(s).', { count: syncedCount })
+      : _('Highlights each sentence as it is read. Not set up for this audiobook yet.');
+};
+
 /** Times the text of a paired audiobook, so it is highlighted as it is read. */
 const AudiobookTextSyncCard = ({ bookKey, bookDoc, audiobook }: AudiobookTextSyncCardProps) => {
   const _ = useTranslation();
@@ -67,7 +85,6 @@ const AudiobookTextSyncCard = ({ bookKey, bookDoc, audiobook }: AudiobookTextSyn
   const [message, setMessage] = useState('');
 
   const isRunning = sync?.status === 'running';
-  const syncedCount = Object.keys(audiobook.alignments ?? {}).length;
   const canRunLocally = !!appService && canTranscribeLocally(appService);
 
   const updateConfig = (update: Partial<TranscriptionConfig>) => {
@@ -125,14 +142,6 @@ const AudiobookTextSyncCard = ({ bookKey, bookDoc, audiobook }: AudiobookTextSyn
     onChange: (value: string) => updateConfig({ [name]: value }),
   });
 
-  const percent = Math.floor((sync?.ratio ?? 0) * 100);
-  const status = isRunning
-    ? sync.isDownloading
-      ? _('Downloading the speech model: {{percent}}%', { percent })
-      : _('Listening to the audiobook: {{percent}}%', { percent })
-    : syncedCount > 0
-      ? _('Highlighting works in {{count}} section(s).', { count: syncedCount })
-      : _('Highlights each sentence as it is read. Not set up for this audiobook yet.');
   const problem = message || sync?.error;
 
   return (
@@ -142,7 +151,7 @@ const AudiobookTextSyncCard = ({ bookKey, bookDoc, audiobook }: AudiobookTextSyn
         <span className='font-medium'>{_('Text Highlighting')}</span>
       </div>
       <p className='text-neutral-content mt-1 text-[0.85em]' role='status'>
-        {status}
+        <TextSyncStatus bookKey={bookKey} audiobook={audiobook} />
       </p>
       {isRunning && (
         <>

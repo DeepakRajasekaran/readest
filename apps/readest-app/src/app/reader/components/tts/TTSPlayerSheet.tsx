@@ -3,12 +3,15 @@ import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } f
 import {
   MdAlarm,
   MdArrowBackIosNew,
+  MdAudioFile,
+  MdAudiotrack,
   MdCheck,
   MdClose,
   MdKeyboardArrowLeft,
   MdKeyboardArrowRight,
   MdKeyboardDoubleArrowLeft,
   MdKeyboardDoubleArrowRight,
+  MdFolderOpen,
   MdMenuBook,
   MdOutlinePause,
   MdPlayArrow,
@@ -36,12 +39,13 @@ import { useEnv } from '@/context/EnvContext';
 import { useAuth } from '@/context/AuthContext';
 import { useReaderStore } from '@/store/readerStore';
 import { useBookProgress } from '@/store/readerProgressStore';
-import { useBookData } from '@/store/bookDataStore';
+import { useBookConfig, useBookData } from '@/store/bookDataStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { TranslationFunc, useTranslation } from '@/hooks/useTranslation';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import { useQuotaStats } from '@/hooks/useQuotaStats';
 import { isTTSCacheAllowed } from '@/utils/access';
+import { canPairAudiobook } from '@/utils/audiobook';
 import { navigateToLogin, navigateToProfile } from '@/utils/nav';
 import { eventDispatcher } from '@/utils/event';
 import { formatPlaybackTime } from '@/utils/time';
@@ -81,6 +85,8 @@ import { saveTTSRoles } from './saveTTSRoles';
 import { findInXRay, useXRayCharacters } from './useXRayCharacters';
 import { TTS_STOP_AT_CHAPTER_END } from '@/services/tts/TTSSessionManager';
 import type { UseTTSDownloadsResult } from '@/app/reader/hooks/useTTSDownloads';
+import type { AudiobookPick } from '../audiobook/AudiobookPairingDialog';
+import { TextSyncStatus } from '../audiobook/AudiobookTextSyncCard';
 
 type SheetView = 'main' | 'speed' | 'voice' | 'timer' | 'chapters' | 'roles' | 'role';
 
@@ -272,7 +278,9 @@ const TTSPlayerSheet = ({
   const iconSize28 = useResponsiveSize(28);
   const iconSize32 = useResponsiveSize(32);
 
-  const book = useBookData(bookKey)?.book;
+  const bookData = useBookData(bookKey);
+  const book = bookData?.book;
+  const audiobook = useBookConfig(bookKey)?.audiobook;
   const voiceLanguages = useMemo(() => {
     const languages = getBookLanguages(book).filter((lang) => !isSameLang(lang, ttsLang));
     return languages.length ? [ttsLang, ...languages] : [];
@@ -690,6 +698,11 @@ const TTSPlayerSheet = ({
   const handleOpenDownloads = () => {
     if (isDownloadPremium) setView('chapters');
     else handleUpgrade();
+  };
+
+  const openAudiobook = (pick?: AudiobookPick) => {
+    onClose();
+    eventDispatcher.dispatch('manage-audiobook', { bookKey, pick });
   };
 
   const timeoutOptions = getTTSTimeoutOptions(_);
@@ -1141,6 +1154,46 @@ const TTSPlayerSheet = ({
               </button>
             )}
           </div>
+          {canPairAudiobook(bookData) &&
+            (audiobook ? (
+              <button
+                type='button'
+                onClick={() => openAudiobook()}
+                className='not-eink:bg-base-200 eink-bordered flex w-full items-center gap-3 rounded-xl px-3 py-2.5'
+              >
+                <MdAudiotrack size={iconSize24} className='shrink-0' />
+                <div className='flex min-w-0 flex-1 flex-col items-start'>
+                  <span className='text-sm font-semibold'>{_('Manage Audiobook')}</span>
+                  {!audiobook.source && (
+                    <span className='text-base-content/60 line-clamp-1 text-start text-xs'>
+                      <TextSyncStatus bookKey={bookKey} audiobook={audiobook} />
+                    </span>
+                  )}
+                </div>
+                <MdChevronRight size={iconSize24} className='shrink-0 rtl:-scale-x-100' />
+              </button>
+            ) : (
+              <div className='flex w-full gap-2'>
+                {(
+                  [
+                    ['folder', _('Select Audio Folder'), MdFolderOpen],
+                    ['files', _('Select Audio File(s)'), MdAudioFile],
+                  ] as const
+                ).map(([pick, label, Icon]) => (
+                  <button
+                    key={pick}
+                    type='button'
+                    onClick={() => openAudiobook(pick)}
+                    className='not-eink:bg-base-200 eink-bordered flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl'
+                  >
+                    <Icon size={iconSize18} />
+                    <span className='text-base-content/60 max-w-full truncate px-1 text-xs'>
+                      {label}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ))}
           {!isNarrating && downloads.supported && downloads.chapters.length > 0 && (
             <button
               type='button'

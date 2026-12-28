@@ -438,6 +438,7 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
         var pendingInvoke: Invoke? = null
         private var pendingAuthCallbackTarget: OAuthCallbackTarget? = null
         var pendingFolderPickerInvoke: Invoke? = null
+        private var pendingManageStorageInvoke: Invoke? = null
         // A file-picker result can be delivered to a MainActivity that was
         // recreated after the process died behind the system picker (#1217).
         // onActivityResult then fires before Tauri has instantiated this
@@ -1495,17 +1496,15 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
         val ret = JSObject()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (!Environment.isExternalStorageManager()) {
+                // Answered in handleActivityResult, once the user is back from Android's settings.
+                pendingManageStorageInvoke = invoke
                 try {
                     val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
                     intent.data = Uri.parse("package:${activity.packageName}")
                     activity.startActivityForResult(intent, REQUEST_MANAGE_STORAGE)
-                    ret.put("manageStorage", "denied")
-                    invoke.resolve(ret)
                 } catch (e: Exception) {
                     val intent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-                    activity.startActivity(intent)
-                    ret.put("manageStorage", "denied")
-                    invoke.resolve(ret)
+                    activity.startActivityForResult(intent, REQUEST_MANAGE_STORAGE)
                 }
             } else {
                 ret.put("manageStorage", "granted")
@@ -1631,6 +1630,13 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
             if (resultCode == Activity.RESULT_OK && data != null) {
                 emitFilePickerResult(data)
             }
+        } else if (requestCode == REQUEST_MANAGE_STORAGE &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val ret = JSObject()
+            val granted = Environment.isExternalStorageManager()
+            ret.put("manageStorage", if (granted) "granted" else "denied")
+            pendingManageStorageInvoke?.resolve(ret)
+            pendingManageStorageInvoke = null
         }
     }
 

@@ -119,11 +119,15 @@ describe('syncAudiobookText', () => {
     refs = [];
     transcribe.mockClear();
   });
+  /** What counts in the end: all chapters are timed again once the whole recording is heard. */
+  const lastRefs = () => [...new Map(refs.map((ref) => [ref.sectionKey, ref])).values()];
 
   test('times all chapters of a book in one file without chapters', async () => {
     expect(await run()).toMatchObject({ sections: 4 });
-    expect(refs.map(({ sectionKey }) => sectionKey)).toEqual(CHAPTERS.map((n) => `ch${n}.xhtml`));
-    for (const [i, { spans }] of refs.entries()) {
+    expect(lastRefs().map(({ sectionKey }) => sectionKey)).toEqual(
+      CHAPTERS.map((n) => `ch${n}.xhtml`),
+    );
+    for (const [i, { spans }] of lastRefs().entries()) {
       expect(spans[0]!.audioHref).toBe(wholeBook.path);
       expect(Math.abs(spans[0]!.begin - i * CHAPTER_SEC)).toBeLessThan(1);
       expect(Math.abs(spans[0]!.end - (i + 1) * CHAPTER_SEC)).toBeLessThan(1);
@@ -150,7 +154,7 @@ describe('syncAudiobookText', () => {
   test('begins with the chapter being read', async () => {
     await run({ sectionIndex: 3 });
     expect(refs[0]!.sectionKey).toBe('ch3.xhtml');
-    expect(refs).toHaveLength(4);
+    expect(lastRefs()).toHaveLength(4);
   });
 
   test('goes on where it was stopped', async () => {
@@ -168,6 +172,83 @@ describe('syncAudiobookText', () => {
     await run();
     expect(transcribe).toHaveBeenCalledTimes(Math.ceil(wholeBook.duration / 180));
     expect(new Set(refs.map(({ sectionKey }) => sectionKey)).size).toBe(4);
+  });
+
+  /** Audio files with these words in them, and what hears them. */
+  const createFiles = (names: string[], wordsOf: (i: number) => string[]) => {
+    const files = names.map(
+      (relativePath, i): AudiobookFile => ({
+        id: `audio-${i}`,
+        name: relativePath.split('/').at(-1)!,
+        relativePath,
+        path: `/audio/${relativePath}`,
+        linked: true,
+        duration: wordsOf(i).length * SECONDS_PER_WORD,
+      }),
+    );
+    const transcriber: TextSyncInput['transcriber'] = {
+      source: 'whisper-local',
+      transcribe: async (file, begin, end) =>
+        wordsOf(files.indexOf(file))
+          .map((text, i) => ({
+            text,
+            start: i * SECONDS_PER_WORD,
+            end: (i + 1) * SECONDS_PER_WORD,
+          }))
+          .filter(({ start }) => start >= begin && start < end),
+    };
+    return { files, transcriber };
+  };
+
+  test('goes on with files that have the same name and length in every folder', async () => {
+    const { files, transcriber } = createFiles(
+      CHAPTERS.map((n) => `Chapter ${n}/01.mp3`),
+      (i) => chapterWords(CHAPTERS[i]!),
+    );
+    const audiobook = createPairing({ files });
+    const abort = new AbortController();
+    const stopped = run({
+      audiobook,
+      transcriber,
+      signal: abort.signal,
+      onProgress: ({ done, total }) => {
+        if (done >= total / 2) abort.abort();
+      },
+    });
+    await expect(stopped).rejects.toThrow();
+
+    refs = [];
+    expect(await run({ audiobook, transcriber })).toEqual({ sections: 4, isWhole: true });
+    expect(lastRefs().map(({ spans }) => spans.map(({ audioHref }) => audioHref))).toEqual(
+      files.map(({ path }) => [path]),
+    );
+  });
+
+  test('finds the start of the chapter being read once the file before it is heard', async () => {
+    const words = CHAPTERS.slice(0, 2).flatMap(chapterWords);
+    const cut = WORDS_PER_CHAPTER + 20;
+    const { files, transcriber } = createFiles(['1.mp3', '2.mp3'], (i) =>
+      i ? words.slice(cut) : words.slice(0, cut),
+    );
+    const chapters = files.map(({ id, duration }) => ({
+      id,
+      fileId: id,
+      label: id,
+      start: 0,
+      end: duration,
+    }));
+    const mappings = files.map(({ id }, i) => ({
+      ebookChapterId: `ch${i + 1}.xhtml`,
+      audioChapterId: id,
+    }));
+    const audiobook = createPairing({ files, chapters, mappings });
+    await run({ audiobook, transcriber, sectionIndex: 2 });
+    const second = refs.filter(({ sectionKey }) => sectionKey === 'ch2.xhtml');
+    expect(second[0]!.spans.map(({ audioHref }) => audioHref)).toEqual(['/audio/2.mp3']);
+    expect(second.at(-1)!.spans.map(({ audioHref }) => audioHref)).toEqual([
+      '/audio/1.mp3',
+      '/audio/2.mp3',
+    ]);
   });
 
   test('highlights the sentence that is read, and turns to where chapters really are', async () => {

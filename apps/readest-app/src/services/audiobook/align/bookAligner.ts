@@ -41,7 +41,16 @@ interface IndexedSection {
   norms: string[];
 }
 
+/** A phrase of a section found in the transcript: the number of its first word in either. */
+interface PhraseHit {
+  token: number;
+  at: number;
+}
+
 interface Region {
+  first: PhraseHit;
+  last: PhraseHit;
+  /** The words between them, and those around them that can be the section's too. */
   from: number;
   to: number;
 }
@@ -54,9 +63,17 @@ const MIN_MATCHED_RATIO = 0.4;
 // A sentence the narrator skipped still gets times interpolated between its
 // neighbours. It counts as read only when this much of it was heard.
 const MIN_SENTENCE_RATIO = 0.3;
-// How much of a section may be missing at either end while its audio is still
-// being transcribed before it is taken to be cut off there.
-const EDGE_RATIO = 0.05;
+// Notes and other pages nobody reads get matched to the chapter next to them, by
+// the common words in them. So before the first phrase found and after the last, a
+// section is only looked for in so many words, and ends where this many are unheard.
+const MAX_EDGE_WORDS = 100;
+const MAX_EDGE_GAP = 25;
+// A slow narrator's pace.
+const SECONDS_PER_WORD = 0.5;
+// How much time for a section's text may be missing at the edge of a file while
+// the next one isn't transcribed. The one before can be hours from its turn.
+const MAX_MISSING_SEC = 5;
+const MAX_MISSING_START = 0.05;
 // Silence and spoken headings next to a section that belong to it. Anything
 // longer (credits, a chapter the ebook lacks) is left out.
 const MAX_LEAD_SEC = 20;
@@ -88,7 +105,7 @@ const flattenTracks = (tracks: TranscribedTrack[]): TranscriptWord[] =>
   );
 
 const isCovered = ({ covered }: TranscribedTrack, begin: number, end: number): boolean =>
-  covered.some(([from, to]) => from <= begin + 0.5 && to >= end - 0.5);
+  covered.some(([from, to]) => from <= begin + 1 && to >= end - 1);
 
 /** Where each phrase that is said exactly once is said. */
 const indexTranscript = (words: TranscriptWord[]): Map<string, number> => {
@@ -114,23 +131,25 @@ const locate = (
   wordCount: number,
 ): Region | null => {
   const { norms } = section;
-  const hits: { at: number; offset: number }[] = [];
+  const hits: PhraseHit[] = [];
   for (let i = 0; i + GRAM <= norms.length; i += 1) {
     const at = transcript.get(gramAt(norms, i));
-    if (at !== undefined && at >= 0) hits.push({ at, offset: at - i });
+    if (at !== undefined && at >= 0) hits.push({ token: i, at });
   }
   if (hits.length < Math.min(3, Math.max(1, norms.length / 20))) return null;
   // A phrase quoted elsewhere in the book lands far from the others.
-  const center = median(hits.map(({ offset }) => offset));
+  const center = median(hits.map(({ token, at }) => at - token));
   const slack = Math.max(50, norms.length * 0.3);
-  const near = hits.filter(({ offset }) => Math.abs(offset - center) <= slack);
+  const near = hits.filter(({ token, at }) => Math.abs(at - token - center) <= slack);
   if (!near.length) return null;
   const first = near.reduce((a, b) => (a.at <= b.at ? a : b));
   const last = near.reduce((a, b) => (a.at >= b.at ? a : b));
   // The rest of the section before its first hit and after its last one.
-  const before = first.at - first.offset;
-  const after = norms.length - (last.at - last.offset);
+  const before = Math.min(first.token, MAX_EDGE_WORDS);
+  const after = Math.min(norms.length - last.token, MAX_EDGE_WORDS);
   return {
+    first,
+    last,
     from: Math.max(0, first.at - Math.ceil(before * 1.3) - 5),
     to: Math.min(wordCount, last.at + Math.ceil(after * 1.3) + 5),
   };
@@ -140,11 +159,6 @@ interface AlignedSection {
   section: IndexedSection;
   segments: (AlignedSectionSegment & { track: number })[];
   matchedRatio: number;
-  first: TranscriptWord;
-  last: TranscriptWord;
-  /** Whether text before the first / after the last match may still be coming. */
-  openStart: boolean;
-  openEnd: boolean;
 }
 
 const alignSection = (
@@ -159,20 +173,19 @@ const alignSection = (
     heard.map(({ norm }) => norm),
   );
 
-  const matched: number[] = [];
-  for (let i = 0; i < mapping.length; i += 1) if (mapping[i]! >= 0) matched.push(i);
-  const matchedRatio = matched.length / tokens.length;
-  const firstToken = matched[0];
-  const lastToken = matched.at(-1);
-  if (firstToken === undefined || lastToken === undefined) return null;
-
   const segments: AlignedSection['segments'] = [];
+  let heardTo = 0;
   for (const [from, to] of sentenceBoundaries(section.text, tokens)) {
     const spoken: TranscriptWord[] = [];
     for (let i = from; i <= to; i += 1) {
       if (mapping[i]! >= 0) spoken.push(heard[mapping[i]!]!);
     }
     if (spoken.length < Math.max(1, (to - from + 1) * MIN_SENTENCE_RATIO)) continue;
+    if (from - heardTo > MAX_EDGE_GAP) {
+      if (from > region.last.token) break;
+      if (heardTo <= region.first.token) segments.length = 0;
+    }
+    heardTo = to;
     // A sentence can run over the end of a file; it plays in the one it is
     // mostly in.
     const track = median(spoken.map((word) => word.track));
@@ -189,15 +202,10 @@ const alignSection = (
   }
   if (!segments.length) return null;
 
-  const edge = Math.max(8, tokens.length * EDGE_RATIO);
   return {
     section,
     segments,
-    matchedRatio,
-    first: heard[mapping[firstToken]!]!,
-    last: heard[mapping[lastToken]!]!,
-    openStart: firstToken > edge,
-    openEnd: tokens.length - 1 - lastToken > edge,
+    matchedRatio: mapping.filter((at) => at >= 0).length / tokens.length,
   };
 };
 
@@ -241,17 +249,30 @@ const closeGaps = (sections: AlignedSection[], tracks: TranscribedTrack[]): void
   }
 };
 
-/** Whether all the audio from a section's first word to its last is transcribed. */
-const isHeard = ({ first, last }: AlignedSection, tracks: TranscribedTrack[]): boolean =>
-  tracks
-    .slice(first.track, last.track + 1)
-    .every((track, i) =>
-      isCovered(
-        track,
-        i === 0 ? first.start : 0,
-        first.track + i === last.track ? last.end : track.duration,
-      ),
-    );
+/**
+ * Whether all the audio a section can be read in is transcribed: from the first
+ * phrase found to the last, and as far around them as the rest of its text takes.
+ */
+const isHeard = (
+  { first, last }: Region,
+  tokenCount: number,
+  words: TranscriptWord[],
+  tracks: TranscribedTrack[],
+): boolean => {
+  const [opening, closing] = [words[first.at]!, words[last.at]!];
+  const missingStart = tokenCount * MAX_MISSING_START * SECONDS_PER_WORD;
+  let offset = 0;
+  const offsets = tracks.map(({ duration }) => (offset += duration) - duration);
+  const begin = offsets[opening.track]! + opening.start - first.token * SECONDS_PER_WORD;
+  const end =
+    offsets[closing.track]! + closing.start + (tokenCount - last.token) * SECONDS_PER_WORD;
+  return tracks.every((track, i) => {
+    const from = Math.max(0, begin - offsets[i]!);
+    const to = Math.min(track.duration, end - offsets[i]!);
+    const missing = i < opening.track ? Math.max(MAX_MISSING_SEC, missingStart) : MAX_MISSING_SEC;
+    return to - from <= missing || isCovered(track, from, to);
+  });
+};
 
 const spansOf = (segments: AlignedSectionSegment[]): AudiobookAlignmentSpan[] => {
   const spans: AudiobookAlignmentSpan[] = [];
@@ -282,18 +303,15 @@ export const alignBook = (
 ): AlignmentFile[] => {
   const words = flattenTracks(tracks);
   const transcript = indexTranscript(words);
-  const complete = tracks.every((track) => isCovered(track, 0, track.duration));
 
   const aligned: AlignedSection[] = [];
   for (const input of sections) {
     const section = indexSection(input);
     if (!section.tokens.length) continue;
     const region = locate(section, transcript, words.length);
-    const result = region && alignSection(section, words, region);
-    if (!result) continue;
-    if (!complete && (result.openStart || result.openEnd || !isHeard(result, tracks))) continue;
-    if (result.matchedRatio < MIN_MATCHED_RATIO) continue;
-    aligned.push(result);
+    if (!region || !isHeard(region, section.tokens.length, words, tracks)) continue;
+    const result = alignSection(section, words, region);
+    if (result && result.matchedRatio >= MIN_MATCHED_RATIO) aligned.push(result);
   }
 
   closeGaps(aligned, tracks);

@@ -47,8 +47,9 @@ export const loadSectionAlignment = async (
 };
 
 // Named after the recording, not the pairing: pairing it again finds it here.
-export const transcriptName = (file: AudiobookFile): string =>
-  `${makeSafeFilename(`${file.name}-${Math.round(file.duration)}`)}.json`;
+// With its folder, as every chapter's or disc's can hold an "01.mp3" cut to one length.
+export const transcriptName = ({ name, relativePath, duration }: AudiobookFile): string =>
+  `${makeSafeFilename(`${relativePath || name}-${Math.round(duration)}`)}.json`;
 
 const getTranscriptPath = (bookHash: string, file: AudiobookFile): string =>
   `${getAudiobookTranscriptsDirectory(bookHash)}/${transcriptName(file)}`;

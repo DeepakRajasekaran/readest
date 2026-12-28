@@ -173,6 +173,8 @@ export const syncAudiobookText = async (
     tracks[index] = addWindow(tracks[index]!, window, words);
     await saveTranscript(appService, bookHash, window.file, tracks[index]);
     report();
+    // The start of a chapter can be in a file that was heard after the rest of it.
+    if (isWhole()) synced.clear();
     await align(tracks, transcriber!.source);
   }
   return { sections: synced.size, isWhole: isWhole() };

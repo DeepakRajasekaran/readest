@@ -166,6 +166,50 @@ describe('alignBook', () => {
     ]);
   });
 
+  test('waits for the last sentence of a chapter', () => {
+    const whole = createTrack('book.mp3', texts);
+    const until = wordCount(texts.slice(0, 2).join(' ')) * SECONDS_PER_WORD - 4;
+    const partial = {
+      ...whole,
+      words: whole.words.filter(({ end }) => end <= until),
+      covered: [[0, until]] as [number, number][],
+    };
+    expect(alignBook(book, [partial], options).map(({ sectionKey }) => sectionKey)).toEqual([
+      'ch1.xhtml',
+    ]);
+  });
+
+  test('waits for the next file of a chapter whose last words are said in this one too', () => {
+    const words = texts[0]!.split(' ');
+    const half = Math.floor(words.length / 2);
+    const unheard = createTrack('2.mp3', [words.slice(half).join(' ')]);
+    const tracks = [
+      createTrack('1.mp3', [[...words.slice(0, half), ...words.slice(-3)].join(' ')]),
+      { ...unheard, words: [], covered: [] },
+    ];
+    expect(alignBook(book, tracks, options)).toEqual([]);
+  });
+
+  test.each([
+    1, 2, 3, 4, 5, 6,
+  ])('leaves out pages nobody reads around a chapter, without waiting for all the audio (%i)', (seed) => {
+    const [before, after] = createBook(2, 20, seed);
+    const chapter = { ...book[1]!, text: `${before!.text} ${texts[1]!} ${after!.text}` };
+    const whole = createTrack('book.mp3', texts);
+    const until = whole.duration * 0.9;
+    const partial = {
+      ...whole,
+      words: whole.words.filter(({ end }) => end <= until),
+      covered: [[0, until]] as [number, number][],
+    };
+    const [alignment] = alignBook([chapter], [partial], options);
+    const start = wordCount(texts[0]!) * SECONDS_PER_WORD;
+    const end = start + wordCount(texts[1]!) * SECONDS_PER_WORD;
+    // A sentence next to it can still match by chance.
+    expect(Math.abs(alignment!.spans[0]!.begin - start)).toBeLessThan(30);
+    expect(Math.abs(alignment!.spans[0]!.end - end)).toBeLessThan(30);
+  });
+
   test('waits for a part missing from the middle of a chapter', () => {
     const whole = createTrack('book.mp3', [texts[0]!]);
     const [from, to] = [whole.duration * 0.4, whole.duration * 0.5];

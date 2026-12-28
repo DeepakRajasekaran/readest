@@ -6,6 +6,8 @@ export interface AudiobookTextChapter {
   label: string;
   href: string;
   cfi?: string;
+  /** The book of a collection or the part of a book that it is in, or that it is the title of. */
+  within?: string[];
 }
 
 export interface AudiobookMappingAnchor {
@@ -17,9 +19,10 @@ export const collectAudiobookTextChapters = (toc: TOCItem[]): AudiobookTextChapt
   const chapters: AudiobookTextChapter[] = [];
   const seenHrefs = new Set<string>();
 
-  const visit = (items: TOCItem[]) => {
+  const visit = (items: TOCItem[], within: string[]) => {
     for (const item of items) {
       const href = item.href.trim();
+      const inside = item.subitems?.length ? [...within, item.label.trim()] : within;
       if (href && !seenHrefs.has(href)) {
         seenHrefs.add(href);
         chapters.push({
@@ -27,13 +30,14 @@ export const collectAudiobookTextChapters = (toc: TOCItem[]): AudiobookTextChapt
           label: item.label.trim() || href,
           href,
           ...(item.cfi ? { cfi: item.cfi } : {}),
+          ...(inside.length ? { within: inside } : {}),
         });
       }
-      if (item.subitems?.length) visit(item.subitems);
+      if (item.subitems?.length) visit(item.subitems, inside);
     }
   };
 
-  visit(toc);
+  visit(toc, []);
   return chapters;
 };
 

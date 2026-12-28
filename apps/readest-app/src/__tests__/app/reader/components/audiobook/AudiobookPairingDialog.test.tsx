@@ -436,12 +436,12 @@ describe('AudiobookPairingDialog', () => {
       }));
     };
     const onClose = vi.fn();
-    const open = (pick?: 'folder' | 'files') =>
+    const open = (pick?: 'folder' | 'files', doc = book) =>
       render(
         <StrictMode>
           <AudiobookPairingDialog
             bookKey='book-hash-view'
-            bookDoc={book}
+            bookDoc={doc}
             pick={pick}
             onClose={onClose}
           />
@@ -484,6 +484,31 @@ describe('AudiobookPairingDialog', () => {
       expect(saved.mappings).toEqual([
         { ebookChapterId: 'chapter-1.xhtml', audioChapterId: 'audio-0:0' },
         { ebookChapterId: 'chapter-2.xhtml', audioChapterId: 'audio-1:0' },
+      ]);
+    });
+
+    it('gives each book of a collection its own files, in the order of the books', async () => {
+      const collection = {
+        ...book,
+        toc: ['The Time Machine', 'The Invisible Man'].map((label, id) => ({
+          ...{ id, label, href: `book-${id}.xhtml`, index: 0 },
+          subitems: [{ id: id + 2, label: 'Chapter 1', href: `chapter-${id}.xhtml`, index: 0 }],
+        })),
+      } as unknown as BookDoc;
+      pickFiles('The Invisible Man 01.mp3', 'The Time Machine 01.mp3');
+      open('files', collection);
+
+      await waitFor(() => expect(speak).toHaveBeenCalled());
+      const saved = h.saveConfig.mock.calls[0]![2].audiobook as PairedAudiobook;
+      expect(saved.files.map(({ id, name }) => [id, name])).toEqual([
+        ['audio-1', 'The Time Machine 01.mp3'],
+        ['audio-0', 'The Invisible Man 01.mp3'],
+      ]);
+      expect(saved.mappings).toEqual([
+        { ebookChapterId: 'book-0.xhtml', audioChapterId: 'audio-1:0' },
+        { ebookChapterId: 'chapter-0.xhtml', audioChapterId: 'audio-1:0' },
+        { ebookChapterId: 'book-1.xhtml', audioChapterId: 'audio-0:0' },
+        { ebookChapterId: 'chapter-1.xhtml', audioChapterId: 'audio-0:0' },
       ]);
     });
 

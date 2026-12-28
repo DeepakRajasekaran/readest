@@ -9,7 +9,7 @@ import {
 } from '@/services/audiobook/mapping';
 
 describe('collectAudiobookTextChapters', () => {
-  it('flattens nested TOC entries in reading order and drops duplicate hrefs', () => {
+  it('flattens nested TOC entries in reading order, with what they are in, and drops duplicate hrefs', () => {
     const toc: TOCItem[] = [
       {
         id: 0,
@@ -25,10 +25,11 @@ describe('collectAudiobookTextChapters', () => {
       { id: 4, label: 'Chapter 3', href: 'chapter-3.xhtml#start', index: 0 },
     ];
 
+    const within = ['Part One'];
     expect(collectAudiobookTextChapters(toc)).toEqual([
-      { id: 'part-1.xhtml', label: 'Part One', href: 'part-1.xhtml' },
-      { id: 'chapter-1.xhtml', label: 'Chapter 1', href: 'chapter-1.xhtml' },
-      { id: 'chapter-2.xhtml', label: 'Chapter 2', href: 'chapter-2.xhtml' },
+      { id: 'part-1.xhtml', label: 'Part One', href: 'part-1.xhtml', within },
+      { id: 'chapter-1.xhtml', label: 'Chapter 1', href: 'chapter-1.xhtml', within },
+      { id: 'chapter-2.xhtml', label: 'Chapter 2', href: 'chapter-2.xhtml', within },
       {
         id: 'chapter-3.xhtml#start',
         label: 'Chapter 3',

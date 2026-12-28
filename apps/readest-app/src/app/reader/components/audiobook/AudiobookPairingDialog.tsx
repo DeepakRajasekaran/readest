@@ -41,6 +41,7 @@ import {
   collectAudiobookTextChaptersWithFallback,
   type MatchConfidence,
   measureTextChapters,
+  sortLikeText,
 } from '@/services/audiobook/autoMatch';
 import { getMediaProxyBase } from '@/services/audiobook/mediaProxy';
 import {
@@ -107,6 +108,11 @@ const selectedFileName = (selected: SelectedFile): string =>
 // file name, since a file's own name can hold a backslash.
 const pickedFileName = (selected: SelectedFile): string =>
   selected.file?.name || selected.name || getFilename(selected.path ?? '');
+
+const fileNamesOf = (files: PreparedImportFile[]): Record<string, string> =>
+  Object.fromEntries(
+    files.map(({ metadata, relativePath }) => [metadata.id, relativePath ?? metadata.name]),
+  );
 
 const mappingRecord = (mappings: AudiobookChapterMapping[]): Record<string, string> =>
   Object.fromEntries(
@@ -432,7 +438,8 @@ const AudiobookPairingDialog = ({
       // The same recording in another format is only known by its length, once it is read.
       for (const { path } of finalAnalysis.duplicates) await discard(path);
 
-      const nextFiles: PreparedImportFile[] = finalAnalysis.audioTracks.map((track) => {
+      const tracks = sortLikeText(ebookChapters, finalAnalysis.audioTracks);
+      const nextFiles: PreparedImportFile[] = tracks.map((track) => {
         const file = fileByPath.get(track.path)!;
         const metadata = metadataByPath[track.path]!;
         const realPath = nativeFilePath(file) ?? (track.file ? undefined : track.path);
@@ -483,6 +490,7 @@ const AudiobookPairingDialog = ({
       const auto = autoMatchAudiobookChapters(ebookChapters, chapters, {
         bookTitle: book?.title,
         chapterCharCounts: measureTextChapters(bookDoc, ebookChapters),
+        fileNames: fileNamesOf(nextFiles),
       });
       setSelectedEbookChapterId(auto.anchor?.ebookChapterId ?? ebookChapters[0]!.id);
       setSelectedAudioChapterId(auto.anchor?.audioChapterId ?? chapters[0]!.id);
@@ -587,6 +595,7 @@ const AudiobookPairingDialog = ({
       const auto = autoMatchAudiobookChapters(ebookChapters, nextChapters, {
         bookTitle: book?.title,
         chapterCharCounts: measureTextChapters(bookDoc, ebookChapters),
+        fileNames: fileNamesOf(next),
       });
       giveMappings(auto.mappings);
       setConfidenceByEbookId(auto.confidenceByEbookId);

@@ -12,7 +12,9 @@ import {
   collectAudiobookTextChaptersWithFallback,
   extractChapterNumber,
   normalizeChapterTitle,
+  sortLikeText,
 } from '@/services/audiobook/autoMatch';
+import { collectAudiobookTextChapters } from '@/services/audiobook/mapping';
 import { buildAudiobookChapters } from '@/services/audiobook/metadata';
 import type { AudiobookChapter } from '@/types/book';
 
@@ -409,16 +411,16 @@ describe('how the files of a recording are organised', () => {
 
   /** Takes files (path: seconds) through the steps of the pairing dialog; gives what each chapter plays. */
   const pair = (
-    text: { id: string; label: string; size: number }[],
+    text: { id: string; label: string; size: number; within?: string[] }[],
     files: Record<string, number>,
-    markers: { title: string; start: number }[] = [],
+    markers: Record<string, { title: string; start: number }[]> = {},
   ) => {
     const entries = Object.keys(files).map((path, i) => ({
       path,
       relativePath: path,
       size: 1000 + i,
     }));
-    const sourceOf = (path: string) => (path.endsWith('.m4b') ? markers : []);
+    const sourceOf = (path: string) => markers[path] ?? [];
     const chaptersByPath = new Map(
       analyzeAudiobookEntries(entries).audioTracks.map(({ path, name, chapterFolder }) => [
         path,
@@ -433,15 +435,15 @@ describe('how the files of a recording are organised', () => {
         ]),
       ),
     });
-    const audio = audioTracks.flatMap(({ path }) => chaptersByPath.get(path)!);
-    const { mappings } = autoMatchAudiobookChapters(
-      text.map(({ id, label }) => ({ id, label, href: id })),
-      audio,
-      {
-        bookTitle: 'Alice’s Adventures in Wonderland',
-        chapterCharCounts: Object.fromEntries(text.map(({ id, size }) => [id, size])),
-      },
+    const textChapters = text.map(({ size: _, ...chapter }) => ({ ...chapter, href: chapter.id }));
+    const audio = sortLikeText(textChapters, audioTracks).flatMap(
+      ({ path }) => chaptersByPath.get(path)!,
     );
+    const { mappings } = autoMatchAudiobookChapters(textChapters, audio, {
+      bookTitle: 'Alice’s Adventures in Wonderland',
+      chapterCharCounts: Object.fromEntries(text.map(({ id, size }) => [id, size])),
+      fileNames: Object.fromEntries(audioTracks.map(({ path }) => [path, path])),
+    });
     const indexOf = (id: string) => audio.findIndex((chapter) => chapter.id === id);
     return Object.fromEntries(
       mappings.map(({ ebookChapterId, audioChapterId, lastAudioChapterId }) => [
@@ -471,7 +473,7 @@ describe('how the files of a recording are organised', () => {
       { title: 'A Caucus-Race and a Long Tale', start: 3000 },
       { title: 'Alice’s Evidence', start: 4550 },
     ];
-    expect(pair(plain, { 'Alice.m4b': 5130 }, markers)).toMatchObject({
+    expect(pair(plain, { 'Alice.m4b': 5130 }, { 'Alice.m4b': markers })).toMatchObject({
       c2: ['The Pool of Tears'],
       c3: ['A Caucus-Race and a Long Tale'],
       c4: ['Alice’s Evidence'],
@@ -585,5 +587,141 @@ describe('how the files of a recording are organised', () => {
     };
     expect(pair(titled, files)).toEqual(expected);
     expect(pair(plain, files)).toEqual(expected);
+  });
+
+  test('a file before the first one with a known title is the chapter before it', () => {
+    const files = {
+      '1 - How it begins.mp3': 1060,
+      '2 - The Pool of Tears.mp3': 2000,
+      '3 - A Caucus-Race and a Long Tale.mp3': 1600,
+      '4 - Alice’s Evidence.mp3': 600,
+    };
+    const untitled = titled.map((chapter) => ({
+      ...chapter,
+      label: chapter.label.replace(/^CHAPTER \w+\. /, ''),
+    }));
+    expect(pair(untitled, files)).toMatchObject({
+      c1: ['1 - How it begins'],
+      c2: ['2 - The Pool of Tears'],
+    });
+  });
+
+  test('a file named after a chapter is played from its first section to its last', () => {
+    const text = chapters.flatMap(({ title, size }) =>
+      [title, 'First section', 'Second section'].map((label, i) => ({
+        ...{ id: `${title} ${i}`, label, size: size / 3, within: [title] },
+      })),
+    );
+    const files = Object.fromEntries(
+      chapters.map(({ title, size }) => [`${title}.mp3`, size / 15]),
+    );
+    expect(pair(text, files)).toEqual(
+      Object.fromEntries(text.map(({ id, within }) => [id, within])),
+    );
+  });
+
+  test('as many files as chapters are one each, though some are read slower than others', () => {
+    const text = Array.from({ length: 10 }, (_, i) => ({
+      id: `c${i}`,
+      label: `In which ${'abcdefghij'[i]} happens`,
+      size: 9000 + i,
+    }));
+    const files = Object.fromEntries(text.map((_, i) => [`${100 + i}.mp3`, i < 5 ? 700 : 500]));
+    expect(pair([{ id: 'title', label: 'Title Page', size: 300 }, ...text], files)).toEqual(
+      Object.fromEntries(text.map(({ id }, i) => [id, [`${100 + i}`]])),
+    );
+  });
+
+  describe('several books in one', () => {
+    const books = {
+      'The Time Machine': [
+        ['Introduction', 19_000],
+        ['The Machine', 9000],
+        ['The Time Traveller Returns', 14_000],
+        ['Time Travelling', 21_000],
+      ],
+      'The Island of Doctor Moreau': [
+        ['In the Dingey of the Lady Vain', 8000],
+        ['The Man Who Was Going Nowhere', 11_000],
+        ['The Strange Face', 14_000],
+      ],
+      'The Invisible Man': [
+        ['The Strange Man’s Arrival', 13_000],
+        ['Mr. Teddy Henfrey’s First Impressions', 9000],
+        ['The Thousand and One Bottles', 16_000],
+      ],
+    } satisfies Record<string, [title: string, size: number][]>;
+    const read = Object.entries(books).flatMap(([book, titles], b) =>
+      titles.map(([title, size], c) => ({
+        ...{ id: `${b}.${c}`, book, title, size, seconds: size / 15 },
+        number: c + 1,
+      })),
+    );
+    type Chapter = (typeof read)[number];
+    const NUMBERS = ['ONE', 'TWO', 'THREE', 'FOUR'];
+    const styles: ((chapter: Chapter) => string)[] = [
+      ({ number, title }) => `CHAPTER ${NUMBERS[number - 1]}: ${title}`,
+      ({ title }) => title,
+      ({ number }) => `Chapter ${number}`,
+    ];
+    /** The chapters of a table of contents that has a page for each novel, with its chapters in it. */
+    const collect = (label: (chapter: Chapter) => string) => {
+      const toc = Object.keys(books).map((book, id) => ({
+        ...{ id, label: book, href: book, index: 0 },
+        subitems: read
+          .filter((chapter) => chapter.book === book)
+          .map((chapter) => ({ id, label: label(chapter), href: chapter.id, index: 0 })),
+      }));
+      const sizes = new Map(read.map(({ id, size }) => [id, size]));
+      return collectAudiobookTextChapters(toc).map(({ id, label, within }) => ({
+        ...{ id, label, within, size: sizes.get(id) ?? 300 },
+      }));
+    };
+    const plays = (audio: (chapter: Chapter) => string) =>
+      Object.fromEntries(read.map((chapter) => [chapter.id, [audio(chapter)]]));
+
+    test.each<[string, (chapter: Chapter) => string]>([
+      ['the book and a number', ({ book, number }) => `${book} - 0${number}`],
+      ['the book, a number and the title', (c) => `${c.book} - 0${c.number} - ${c.title}`],
+      ['a folder for each book', ({ book, number }) => `${book}/Track 0${number}`],
+      ['numbers alone', (chapter) => `${101 + read.indexOf(chapter)}`],
+    ])('finds the files of each one by %s', (_, name) => {
+      const files = Object.fromEntries(read.map((c) => [`${name(c)}.mp3`, c.seconds]));
+      const expected = plays((chapter) => name(chapter).replace('/', ' - '));
+      for (const style of styles) expect(pair(collect(style), files)).toEqual(expected);
+      // Without levels, numbers that start again tell the books apart.
+      const flat = collect(styles[2]!).map(({ id, label, size }) => ({ id, label, size }));
+      expect(pair(flat, files)).toMatchObject(expected);
+    });
+
+    test('puts files that are named after the chapters alone in the order of the text', () => {
+      const name = ({ number, title }: Chapter) => `0${number} - ${title.replace('’', '')}`;
+      const files = Object.fromEntries(read.map((c) => [`${name(c)}.mp3`, c.seconds]));
+      for (const style of styles.slice(0, 2)) {
+        expect(pair(collect(style), files)).toEqual(plays(name));
+      }
+    });
+
+    test('gives each one the file with its name, and the chapters marked in it', () => {
+      const names = Object.keys(books);
+      const lengthOf = (book: string) =>
+        read.reduce((sum, chapter) => sum + (chapter.book === book ? chapter.seconds : 0), 0);
+      const files = (extension: string) =>
+        Object.fromEntries(names.map((book) => [`${book}.${extension}`, lengthOf(book)]));
+      const markers = Object.fromEntries(
+        names.map((book) => {
+          let start = 0;
+          const marked = read
+            .filter((chapter) => chapter.book === book)
+            .map(({ title, seconds }) => ({ title, start: (start += seconds) - seconds }));
+          return [`${book}.m4b`, marked];
+        }),
+      );
+      for (const style of styles) {
+        const text = collect(style);
+        expect(pair(text, files('mp3'))).toEqual(plays(({ book }) => book));
+        expect(pair(text, files('m4b'), markers)).toEqual(plays(({ title }) => title));
+      }
+    });
   });
 });

@@ -18,7 +18,7 @@ export interface AutoMatchResult {
 }
 
 const CHAPTER_LABEL_PREFIX_RE =
-  /^(?:\d+[\s._-]*)+|(?:^(?:book|part|vol(?:ume)?|disc|disk|cd|track|episode|ep|chapter|chap|ch|section|sec)\.?\s*(?:[ivxlcdm]+|\d+)?[\s.:_-]*)/i;
+  /^(?:\d+[\s._-]*)+|(?:^(?:book|part|vol(?:ume)?|disc|disk|cd|track|episode|ep|chapter|chap|ch|section|sec)\.?\s*(?:[ivxlcdm]+|\d+|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twenty|thirty|forty|fifty)(?:[\s-](?:one|two|three|four|five|six|seven|eight|nine))?)\b)?[\s.:_-]*)/i;
 
 const CHAPTER_NUMBER_RE =
   /\b(chapter|chap|ch|part|section|track|episode|ep)\.?\s*([ivxlcdm]+|\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|(?:twenty|thirty|forty|fifty)(?:[\s-][a-z]+)?)\b/gi;
@@ -56,6 +56,14 @@ const stemOf = (label: string): string => {
   return (isFile ? getBaseFilename(label) : label).replace(/(\d)[a-z]\b/gi, '$1');
 };
 
+/** Lower case words with a space between them. File names often leave out apostrophes. */
+const splitWords = (text: string): string =>
+  text
+    .toLowerCase()
+    .replace(/['’]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+
 export const normalizeChapterTitle = (raw: string, bookTitle?: string): string => {
   let value = stemOf(raw).replace(/[_]+/g, ' ').trim();
   if (bookTitle) {
@@ -70,11 +78,7 @@ export const normalizeChapterTitle = (raw: string, bookTitle?: string): string =
     if (next === value) break;
     value = next;
   }
-  return value
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return splitWords(value);
 };
 
 /** The number after "Chapter", "ch_", "Part" and the like, and whether it counts chapters. */
@@ -184,6 +188,8 @@ export interface AutoMatchOptions {
   bookTitle?: string;
   /** How long each chapter's text is, by `ebookChapterId`; the unit is a byte or so. */
   chapterCharCounts?: Record<string, number>;
+  /** What each audio file is called, with its folders, by `fileId`: it can say which book it is of. */
+  fileNames?: Record<string, string>;
 }
 
 /** The length of each chapter's text, as the book lists it, without opening it. */
@@ -211,18 +217,28 @@ const UNREAD_PAGE_RE =
   /^(?:cover|(?:half[\s-]?)?title(?:\s?page)?|copyright\b.*|(?:table of )?contents|toc|(?:also|(?:other )?books) by\b.*|(?:advance )?praise\b.*|(?:end\s?|foot\s?)?notes|bibliography|index|about the (?:author|publisher)s?|.*\bproject gutenberg\b.*)$/i;
 
 /**
- * The chapters without the pages before and after them: those nobody reads, and
- * those much shorter than a chapter, which hardly take time if somebody does.
+ * The chapters without the pages between them: those nobody reads, and those
+ * much shorter than a chapter, which hardly take time if somebody does.
  */
-const trimPages = (
+const leaveOutPages = (
   chapters: AudiobookTextChapter[],
   sizeOf: (chapter: AudiobookTextChapter) => number,
 ): AudiobookTextChapter[] => {
   const usual = chapters.map(sizeOf).sort((a, b) => a - b)[Math.floor(chapters.length / 2)]!;
-  const isRead = (chapter: AudiobookTextChapter) =>
-    sizeOf(chapter) > usual / 5 && !UNREAD_PAGE_RE.test(chapter.label.trim());
-  const read = chapters.slice(chapters.findIndex(isRead), chapters.findLastIndex(isRead) + 1);
-  return read.length ? read : chapters;
+  return chapters.filter(
+    (chapter) => sizeOf(chapter) > usual / 5 && !UNREAD_PAGE_RE.test(chapter.label.trim()),
+  );
+};
+
+/** The chapters without the pages before and after them. */
+const trimPages = (
+  chapters: AudiobookTextChapter[],
+  sizeOf: (chapter: AudiobookTextChapter) => number,
+): AudiobookTextChapter[] => {
+  const read = leaveOutPages(chapters, sizeOf);
+  return read.length
+    ? chapters.slice(chapters.indexOf(read[0]!), chapters.indexOf(read.at(-1)!) + 1)
+    : chapters;
 };
 
 /**
@@ -337,8 +353,123 @@ const checkByLength = (
   };
   const filled = fillGaps(mappings, ebookChapters, audioChapters);
   const named = misfitOf(filled) < misfitOf(mappings) ? filled : mappings;
-  const distributed = distributeByLength(ebookChapters, audioChapters, ({ id }) => sizes[id]!);
-  return misfitOf(distributed) + (isTrusted ? 0.25 : 0) < misfitOf(named) ? distributed : named;
+  const sizeOf = ({ id }: AudiobookTextChapter) => sizes[id]!;
+  let measured = distributeByLength(ebookChapters, audioChapters, sizeOf);
+  // As many files as chapters are one each, though lengths alone can place some a chapter off.
+  const read = leaveOutPages(ebookChapters, sizeOf);
+  if (read.length === audioChapters.length) {
+    const counted = read.map(({ id }, i) => ({
+      ebookChapterId: id,
+      audioChapterId: audioChapters[i]!.id,
+    }));
+    if (misfitOf(counted) < misfitOf(measured) + 0.1) measured = counted;
+  }
+  return misfitOf(measured) + (isTrusted ? 0.25 : 0) < misfitOf(named) ? measured : named;
+};
+
+/** A book of a collection, or a part of a book. */
+interface TextVolume {
+  label: string;
+  chapters: AudiobookTextChapter[];
+}
+
+/**
+ * The books in a book: what the table of contents has chapters in, for each of its levels, and
+ * what starts with chapter 1 again.
+ */
+const listVolumes = (chapters: AudiobookTextChapter[]): TextVolume[][] => {
+  const levels = Math.max(...chapters.map(({ within }) => within?.length ?? 0));
+  const nested = Array.from({ length: levels }, (_, level) => {
+    const inside = chapters.filter(({ within }) => within?.[level]);
+    const groups = Map.groupBy(inside, ({ within }) => within!.slice(0, level + 1).join('\n'));
+    return [...groups.values()].map((group) => ({
+      label: group[0]!.within![level]!,
+      chapters: group,
+    }));
+  });
+  const numbered: TextVolume[] = [];
+  let pages: AudiobookTextChapter[] = [];
+  for (const chapter of chapters) {
+    const number = extractChapterNumber(chapter.label);
+    if (number === 1) {
+      numbered.push({ label: pages.map(({ label }) => label).join(' '), chapters: [] });
+    }
+    pages.push(chapter);
+    if (number === null) continue;
+    numbered.at(-1)?.chapters.push(...pages);
+    pages = [];
+  }
+  numbered.at(-1)?.chapters.push(...pages);
+  return [...nested, numbered].filter(({ length }) => length > 1);
+};
+
+/** The place of each file, if most have one. Credits and the like go with the file before them. */
+const settlePlaces = (places: number[]): number[] | null => {
+  if (places.filter((place) => place >= 0).length < places.length * 0.8) return null;
+  let last = 0;
+  return places.map((place) => (last = place < 0 ? last : place));
+};
+
+/**
+ * Finds which book of a collection each file is of, by the words that only the title of that book
+ * has. Null if the names don't say: files that are only numbered are in order as they are.
+ */
+const findVolumes = (
+  chapters: AudiobookTextChapter[],
+  names: string[],
+): { volumes: TextVolume[]; volumeOf: number[] } | null => {
+  for (const volumes of listVolumes(chapters)) {
+    const titles = volumes.map(({ label }) => [...new Set(tokenize(splitWords(label)))]);
+    const own = titles.map((title) =>
+      title.filter(
+        (word) => /\p{L}{2}/u.test(word) && titles.flat().filter((w) => w === word).length < 2,
+      ),
+    );
+    const places = names.map((name) => {
+      const words = tokenize(splitWords(name));
+      const shares = own.map(
+        (title) => title.filter((w) => words.includes(w)).length / title.length,
+      );
+      const best = Math.max(...shares.filter((share) => share >= 0.5));
+      return shares.indexOf(best) === shares.lastIndexOf(best) ? shares.indexOf(best) : -1;
+    });
+    const volumeOf = settlePlaces(places);
+    if (volumeOf) return { volumes, volumeOf };
+  }
+  return null;
+};
+
+/** Which chapter each file is named after: the one with the longest title that its name ends with. */
+const findNamedChapters = (chapters: AudiobookTextChapter[], names: string[]): number[] | null => {
+  const titles = chapters.map(({ label }) => ` ${normalizeChapterTitle(label)}`);
+  const isOwn = titles.map(
+    (title) => title !== ' ' && titles.filter((t) => t === title).length < 2,
+  );
+  return settlePlaces(
+    names.map((name) => {
+      const own = ` ${normalizeChapterTitle(name)}`;
+      let best = -1;
+      for (const [i, title] of titles.entries()) {
+        if (isOwn[i] && own.endsWith(title) && title.length > (titles[best]?.length ?? 0)) best = i;
+      }
+      return best;
+    }),
+  );
+};
+
+/**
+ * Puts files that are named after the chapters, or after the books of a collection, in the order
+ * these have in the text. Their names alone would sort them by the alphabet.
+ */
+export const sortLikeText = <T extends { relativePath: string }>(
+  chapters: AudiobookTextChapter[],
+  files: T[],
+): T[] => {
+  const names = files.map(({ relativePath }) => relativePath);
+  const places = findNamedChapters(chapters, names) ?? findVolumes(chapters, names)?.volumeOf;
+  if (!places) return files;
+  const placeOf = new Map(files.map((file, i) => [file, places[i]!]));
+  return [...files].sort((a, b) => placeOf.get(a)! - placeOf.get(b)!);
 };
 
 /**
@@ -354,6 +485,35 @@ export const autoMatchAudiobookChapters = (
   const warnings: string[] = [];
   if (!ebookChapters.length || !audioChapters.length) {
     return { mappings: [], confidenceByEbookId: {}, anchor: null, warnings };
+  }
+
+  const { fileNames, ...rest } = options;
+  const fileIds = [...new Set(audioChapters.map(({ fileId }) => fileId))];
+  const found =
+    fileNames &&
+    findVolumes(
+      ebookChapters,
+      fileIds.map((id) => fileNames[id] ?? ''),
+    );
+  if (found) {
+    // Each book of a collection has a chapter 1: match them one by one.
+    const books = found.volumes.map(({ label, chapters }, i) => {
+      const audio = audioChapters.filter(
+        ({ fileId }) => found.volumeOf[fileIds.indexOf(fileId)] === i,
+      );
+      return autoMatchAudiobookChapters(
+        chapters,
+        // One file is the whole book, though a chapter can have its name as well.
+        audio.length === 1 ? [{ ...audio[0]!, label: '' }] : audio,
+        { ...rest, bookTitle: label },
+      );
+    });
+    return {
+      mappings: books.flatMap(({ mappings }) => mappings),
+      confidenceByEbookId: Object.assign({}, ...books.map((book) => book.confidenceByEbookId)),
+      anchor: books.find(({ anchor }) => anchor)?.anchor ?? null,
+      warnings: [...new Set(books.flatMap((book) => book.warnings))],
+    };
   }
 
   // Score every pair and find the highest-confidence monotonic anchor.
@@ -446,6 +606,14 @@ export const autoMatchAudiobookChapters = (
           );
         }
       }
+    }
+    // What is heard before the first anchor is read in the chapters before it.
+    const first = dpPairs[0]!;
+    for (let step = 1; step <= Math.min(first.eIdx, first.aIdx); step += 1) {
+      const eIdx = first.eIdx - step;
+      const aIdx = first.aIdx - step;
+      mapped.set(eIdx, aIdx);
+      confidenceByEbookId[ebookChapters[eIdx]!.id] = toConfidence(scoreMatrix[eIdx]![aIdx]!);
     }
     // Extend forward past the last anchor if scores stay consistent.
     const last = dpPairs.at(-1)!;

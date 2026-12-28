@@ -1454,6 +1454,9 @@ export class TTSController extends EventTarget {
       const narration = await this.#loadNarrationSection(this.view, sectionIndex, doc);
       if (narration) {
         this.#mediaOverlaySection = narration;
+        // One asked for while this loaded was made of the outgoing section's clips.
+        this.#sectionTimeline = null;
+        this.#timelineSectionIndex = -1;
         this.ttsMediaOverlayClient.setSection(narration);
         this.#ttsGranularity = 'sentence';
         this.#tts = new MediaOverlayTTS(doc, narration, this.#getHighlighter());

@@ -628,7 +628,11 @@ describe('narration selection', () => {
     const appService = {
       openFile: vi.fn(async () => new File(['audio'], 'chapter.mp3')),
       resolveFilePath: vi.fn(async () => '/books/chapter.mp3'),
-      readFile: vi.fn(async () => JSON.stringify({ schemaVersion: 1, segments })),
+      readFile: vi.fn(async () => {
+        // The player shows the time, also while the timed text loads.
+        await controller.ensureTimeline();
+        return JSON.stringify({ schemaVersion: 1, segments });
+      }),
     } as unknown as AppService;
     const controller = new TTSController(appService, view);
     controller.pairedAudiobook = PAIRED_AUDIOBOOK;

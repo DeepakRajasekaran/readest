@@ -71,20 +71,19 @@ const listWindows = (files: AudiobookFile[]): AudioWindow[] =>
     })),
   );
 
-/** From the section being read to the end, then what comes before it. */
-const readingOrder = (
+/** The one to begin with: where the section being read starts. */
+const findFirstWindow = (
   windows: AudioWindow[],
   { book, audiobook, sectionIndex }: TextSyncInput,
-): AudioWindow[] => {
+): number => {
   const span =
     sectionIndex === undefined ? null : getPairedSectionAudioSpan(book, audiobook, sectionIndex);
-  if (!span) return windows;
+  if (!span) return 0;
   const at = windows.findIndex(
     ({ file, end }) => file.id === span.audioFile.id && end > span.clipBegin,
   );
   // Where a chapter starts within a file can be a guess: begin a little early.
-  const start = windows[at - 1]?.file.id === span.audioFile.id ? at - 1 : at;
-  return start > 0 ? [...windows.slice(start), ...windows.slice(0, start)] : windows;
+  return Math.max(0, windows[at - 1]?.file.id === span.audioFile.id ? at - 1 : at);
 };
 
 const isCovered = ({ covered }: TranscribedTrack, { begin, end }: AudioWindow): boolean =>
@@ -165,9 +164,26 @@ export const syncAudiobookText = async (
     await align(tracks, transcriber?.source ?? 'whisper-local');
   }
   const isWhole = () => tracks.every(isWholeTranscript);
-  for (const window of transcriber ? readingOrder(windows, input) : []) {
+  const first = findFirstWindow(windows, input);
+  const known = synced.size;
+  /** Only chapters after the one being read were found: it starts before the place guessed. */
+  const isMissed = () => {
+    const found = [...synced].slice(known);
+    const isAfter = (key: string) =>
+      book.sections.findIndex((_, i) => getSectionKey(book, i) === key) > input.sectionIndex!;
+    return found.length > 0 && found.every(isAfter);
+  };
+  /** From the section being read to the end, then what comes before it. */
+  const nextWindow = (): AudioWindow | undefined => {
+    const isWaiting = (window: AudioWindow) => {
+      const track = tracks[audiobook.files.indexOf(window.file)]!;
+      return !isWholeTranscript(track) && !isCovered(track, window);
+    };
+    const before = windows.slice(0, first).filter(isWaiting);
+    return (isMissed() && before.at(-1)) || windows.slice(first).find(isWaiting) || before[0];
+  };
+  for (let window = transcriber && nextWindow(); window; window = nextWindow()) {
     const index = audiobook.files.indexOf(window.file);
-    if (isWholeTranscript(tracks[index]!) || isCovered(tracks[index]!, window)) continue;
     signal.throwIfAborted();
     const words = await transcriber!.transcribe(window.file, window.begin, window.end, signal);
     tracks[index] = addWindow(tracks[index]!, window, words);

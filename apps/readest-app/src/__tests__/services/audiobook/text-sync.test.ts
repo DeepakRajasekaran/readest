@@ -157,6 +157,28 @@ describe('syncAudiobookText', () => {
     expect(lastRefs()).toHaveLength(4);
   });
 
+  test('looks before the place where the chapter being read was guessed, once it is not there', async () => {
+    const chapters = [0, 2].map((n) => ({
+      id: `c${n}`,
+      fileId: 'audio-0',
+      label: `${n}`,
+      start: n * CHAPTER_SEC,
+      end: (n + 2) * CHAPTER_SEC,
+    }));
+    // Chapter two is read from 1 * CHAPTER_SEC.
+    const mappings = [
+      { ebookChapterId: 'ch1.xhtml', audioChapterId: 'c0' },
+      { ebookChapterId: 'ch2.xhtml', audioChapterId: 'c2' },
+    ];
+    await run({ audiobook: createPairing({ chapters, mappings }), sectionIndex: 2 });
+    expect(lastRefs().map(({ sectionKey }) => sectionKey)).toEqual([
+      'ch3.xhtml',
+      'ch2.xhtml',
+      'ch4.xhtml',
+      'ch1.xhtml',
+    ]);
+  });
+
   test('goes on where it was stopped', async () => {
     const abort = new AbortController();
     const stopped = run({

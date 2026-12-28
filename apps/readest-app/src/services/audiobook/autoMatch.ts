@@ -207,15 +207,34 @@ export const measureTextChapters = (
 // Text read per second, markup included.
 const SPEECH_RATE = 15;
 
+const UNREAD_PAGE_RE =
+  /^(?:cover|(?:half[\s-]?)?title(?:\s?page)?|copyright\b.*|(?:table of )?contents|toc|(?:also|(?:other )?books) by\b.*|(?:advance )?praise\b.*|(?:end\s?|foot\s?)?notes|bibliography|index|about the (?:author|publisher)s?|.*\bproject gutenberg\b.*)$/i;
+
+/**
+ * The chapters without the pages before and after them: those nobody reads, and
+ * those much shorter than a chapter, which hardly take time if somebody does.
+ */
+const trimPages = (
+  chapters: AudiobookTextChapter[],
+  sizeOf: (chapter: AudiobookTextChapter) => number,
+): AudiobookTextChapter[] => {
+  const usual = chapters.map(sizeOf).sort((a, b) => a - b)[Math.floor(chapters.length / 2)]!;
+  const isRead = (chapter: AudiobookTextChapter) =>
+    sizeOf(chapter) > usual / 5 && !UNREAD_PAGE_RE.test(chapter.label.trim());
+  const read = chapters.slice(chapters.findIndex(isRead), chapters.findLastIndex(isRead) + 1);
+  return read.length ? read : chapters;
+};
+
 /**
  * Pairs chapters by where they are in the book and in the recording: for a
  * recording cut by length, into parts, or not at all, whose names say nothing.
  */
 const distributeByLength = (
-  ebookChapters: AudiobookTextChapter[],
+  allChapters: AudiobookTextChapter[],
   audioChapters: AudiobookChapter[],
   sizeOf: (chapter: AudiobookTextChapter) => number,
 ): AudiobookChapterMapping[] => {
+  const ebookChapters = trimPages(allChapters, sizeOf);
   const sizes = ebookChapters.map(sizeOf);
   const total = sizes.reduce((sum, size) => sum + size, 0);
   const starts: number[] = [];

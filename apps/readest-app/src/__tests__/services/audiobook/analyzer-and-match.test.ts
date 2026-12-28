@@ -299,11 +299,32 @@ describe('recordings cut differently from the book', () => {
   test('one file without chapters is read across the whole book', () => {
     const text = book([200, 16_000, 32_000, 16_000]);
     const audio = files(['The Book'], 64_000 / CHARS_PER_SEC);
-    expect(match(text, audio).map(({ audioChapterId }) => audioChapterId)).toEqual([
-      'a1',
-      'a1',
-      'a1',
-      'a1',
+    expect(match(text, audio)).toEqual(
+      ['c2', 'c3', 'c4'].map((ebookChapterId) => ({ ebookChapterId, audioChapterId: 'a1' })),
+    );
+  });
+
+  test('pages nobody reads take no time from the chapters', () => {
+    const pages = {
+      'The Book': 1500,
+      'Copyright Page': 9000,
+      Contents: 20_000,
+      One: 32_000,
+      Interlude: 2000,
+      Two: 32_000,
+      Notes: 90_000,
+      Index: 60_000,
+      'The Full Project Gutenberg™ License': 20_000,
+    };
+    const text = book(Object.values(pages)).map((chapter, i) => ({
+      ...chapter,
+      label: Object.keys(pages)[i]!,
+    }));
+    const audio = files(['The Book'], 66_000 / CHARS_PER_SEC);
+    expect(match(text, audio).map(({ ebookChapterId }) => ebookChapterId)).toEqual([
+      'c4',
+      'c5',
+      'c6',
     ]);
   });
 
@@ -433,9 +454,10 @@ describe('how the files of a recording are organised', () => {
   };
 
   test('one file named after the book is the whole book, though a chapter has the name as well', () => {
-    const text = [...titled, { id: 'license', label: 'THE FULL LICENSE', size: 45_000 }];
+    const license = 'THE FULL PROJECT GUTENBERG LICENSE';
+    const text = [...titled, { id: 'license', label: license, size: 45_000 }];
     expect(pair(text, { 'alice.m4b': 5100 })).toEqual(
-      Object.fromEntries(text.map(({ id }) => [id, ['alice']])),
+      Object.fromEntries(chapters.map(({ id }) => [id, ['alice']])),
     );
     // The name of a chapter still goes to that chapter.
     expect(pair(text, { 'Chapter 3.mp3': 1550 })).toEqual({ c3: ['Chapter 3'] });
@@ -518,9 +540,6 @@ describe('how the files of a recording are organised', () => {
     }));
     const [one, two] = [['Part 1'], ['Part 2']];
     expect(pair(text, { 'Part 1.mp3': 1377, 'Part 2.mp3': 2257 })).toEqual({
-      Alice: one,
-      Illustrations: one,
-      Contents: one,
       I: one,
       II: one,
       III: two,

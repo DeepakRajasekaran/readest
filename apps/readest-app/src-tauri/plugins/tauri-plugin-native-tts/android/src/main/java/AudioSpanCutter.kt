@@ -24,13 +24,13 @@ internal class AudioSpanCutter {
     fun cut(audioPath: String, begin: Double, end: Double, wav: File) {
         val beginUs = (begin * 1_000_000).toLong()
         val source = openAt(audioPath, beginUs)
-        val format = source.getTrackFormat(source.sampleTrackIndex)
         val pcm = ByteBuffer
             .allocate(WAV_HEADER_BYTES + ((end - begin) * OUTPUT_RATE).toInt() * 2)
             .order(ByteOrder.LITTLE_ENDIAN)
         pcm.position(WAV_HEADER_BYTES)
         try {
-            decode(source, format, beginUs, (end * 1_000_000).toLong(), pcm)
+            // A file can be shorter than it says: nothing is heard past its end.
+            if (source.sampleTime >= 0) decode(source, beginUs, (end * 1_000_000).toLong(), pcm)
         } catch (e: Exception) {
             close()
             throw e
@@ -88,11 +88,11 @@ internal class AudioSpanCutter {
     /** Fills `pcm` with what is heard from `beginUs`, and leaves the extractor at `endUs`. */
     private fun decode(
         source: MediaExtractor,
-        format: MediaFormat,
         beginUs: Long,
         endUs: Long,
         pcm: ByteBuffer,
     ) {
+        val format = source.getTrackFormat(source.sampleTrackIndex)
         val codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
         try {
             codec.configure(format, null, null, 0)
@@ -102,21 +102,21 @@ internal class AudioSpanCutter {
             var resampler: MonoResampler? = null
             var isInputDone = false
             while (pcm.hasRemaining()) {
-                if (!isInputDone) {
-                    val index = codec.dequeueInputBuffer(TIMEOUT_US)
-                    if (index >= 0) {
-                        val input = codec.getInputBuffer(index)!!
-                        val size = if (source.sampleTime < endUs) source.readSampleData(input, 0) else -1
-                        isInputDone = size < 0
-                        codec.queueInputBuffer(
-                            index,
-                            0,
-                            maxOf(size, 0),
-                            maxOf(source.sampleTime, 0),
-                            if (isInputDone) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0,
-                        )
-                        if (!isInputDone) source.advance()
-                    }
+                // All it takes at once: one by one, most of the time is spent waiting.
+                while (!isInputDone) {
+                    val index = codec.dequeueInputBuffer(0)
+                    if (index < 0) break
+                    val input = codec.getInputBuffer(index)!!
+                    val size = if (source.sampleTime < endUs) source.readSampleData(input, 0) else -1
+                    isInputDone = size < 0
+                    codec.queueInputBuffer(
+                        index,
+                        0,
+                        maxOf(size, 0),
+                        maxOf(source.sampleTime, 0),
+                        if (isInputDone) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0,
+                    )
+                    if (!isInputDone) source.advance()
                 }
                 val index = codec.dequeueOutputBuffer(info, TIMEOUT_US)
                 if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {

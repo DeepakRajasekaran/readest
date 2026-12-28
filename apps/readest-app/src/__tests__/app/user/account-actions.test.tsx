@@ -64,20 +64,8 @@ describe('account deletion confirmation (#7251)', () => {
     'plus',
     'pro',
     'purchase',
-  ])('warns about paid benefits for %s accounts', (plan) => {
+  ])('says nothing of plans or purchases for %s accounts', (plan) => {
     renderActions(plan);
-    openAccountDeletion();
-    expect(screen.getByText('This account has a paid plan or purchases.')).toBeTruthy();
-  });
-
-  it('warns about a customization purchase even on the free plan', () => {
-    renderActions('free', true);
-    openAccountDeletion();
-    expect(screen.getByText('This account has a paid plan or purchases.')).toBeTruthy();
-  });
-
-  it('does not claim a free account has paid benefits', () => {
-    renderActions();
     openAccountDeletion();
     expect(screen.queryByText('This account has a paid plan or purchases.')).toBeNull();
   });
@@ -170,28 +158,10 @@ describe('account deletion confirmation (#7251)', () => {
   });
 });
 
-describe('gift cards', () => {
-  // Buying, and the cards you bought, live behind On-Demand Purchase.
-  it('offers Redeem Gift Card, which opens the redeem view', () => {
-    const onRedeemGiftCard = vi.fn();
-    renderActions('free', false, false, onRedeemGiftCard);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Redeem Gift Card' }));
-
-    expect(onRedeemGiftCard).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('button', { name: 'Gift Cards' })).toBeNull();
-  });
-});
-
-describe('gift-only holders', () => {
-  it('hides Manage Subscription for a gift-only holder', () => {
-    renderActions('plus', false, true);
+describe('subscriptions', () => {
+  it('has no Manage Subscription', () => {
+    renderActions('plus');
     expect(screen.queryByRole('button', { name: 'Manage Subscription' })).toBeNull();
-  });
-
-  it('keeps Manage Subscription for a paying holder', () => {
-    renderActions('plus', false, false);
-    expect(screen.getByRole('button', { name: 'Manage Subscription' })).toBeTruthy();
   });
 });
 

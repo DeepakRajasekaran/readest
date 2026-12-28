@@ -10,6 +10,7 @@ const m = vi.hoisted(() => ({
 vi.mock('@/utils/fetch', () => ({ fetchWithAuth: m.fetchWithAuth }));
 vi.mock('@/services/environment', async (orig) => ({
   ...(await orig<typeof import('@/services/environment')>()),
+  isReadestCloudConfigured: () => true,
   getAPIBaseUrl: () => 'https://dev.test/api',
   getReadestVoiceAPIBaseUrl: () => 'https://web.test/api',
 }));

@@ -82,7 +82,7 @@ const SSML_NS = 'http://www.w3.org/2001/10/synthesis';
 // A whole-paragraph par is its own block; word- or phrase-level pars inside one
 // paragraph share it, which is what makes word-by-word highlighting fall out of
 // the recording's own granularity.
-const blockAncestor = (el: Element): Element => {
+export const blockAncestor = (el: Element): Element => {
   let node: Element | null = el;
   while (node) {
     if (BLOCK_TAGS.has(node.localName)) return node;

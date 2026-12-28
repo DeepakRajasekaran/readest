@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useTranslation } from '@/hooks/useTranslation';
+import { isOwnCloudActive } from '@/services/sync/ownCloud/owner';
 import { isSyncCategoryEnabled } from '@/services/sync/syncCategories';
 import { useLibraryStore } from '@/store/libraryStore';
 import type { BookStats, StatBook } from '@/types/statistics';
@@ -41,7 +42,7 @@ export const useBookStatsEntries = () => {
 /** Whether a change to the statistics reaches every device: stats sync is on. */
 export const useStatsSynced = () => {
   const { user } = useAuth();
-  return !!user && isSyncCategoryEnabled('stats');
+  return (!!user || isOwnCloudActive()) && isSyncCategoryEnabled('stats');
 };
 
 /**
@@ -49,9 +50,13 @@ export const useStatsSynced = () => {
  * sync client (and its API base URL) into their module graph.
  */
 export const loadStatsSync = async (synced: boolean) => {
-  const [{ SyncClient }, sync] = await Promise.all([
-    import('@/libs/sync'),
+  const [{ getStatsClient }, { getUserID }, sync] = await Promise.all([
+    import('@/services/sync/ownCloud/stats'),
+    import('@/utils/access'),
     import('@/services/statistics/statsSync'),
   ]);
-  return { sync, client: synced ? new SyncClient() : null };
+  return {
+    sync,
+    client: synced ? getStatsClient(!isOwnCloudActive() || !!(await getUserID())) : null,
+  };
 };

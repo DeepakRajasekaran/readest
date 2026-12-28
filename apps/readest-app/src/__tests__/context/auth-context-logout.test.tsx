@@ -9,6 +9,7 @@ const { authFetch } = vi.hoisted(() => ({ authFetch: vi.fn<typeof fetch>() }));
 vi.mock('@/utils/supabase', async () => {
   const { createClient } = await import('@supabase/supabase-js');
   return {
+    isSupabaseConfigured: true,
     supabase: createClient('https://auth.example.test', 'test-anon-key', {
       global: { fetch: authFetch },
       auth: {

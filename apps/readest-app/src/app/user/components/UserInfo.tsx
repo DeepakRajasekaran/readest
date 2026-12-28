@@ -1,7 +1,11 @@
 import { PiUserCircle } from 'react-icons/pi';
 import { useTranslation } from '@/hooks/useTranslation';
-import { PlanDetails } from '../utils/plan';
 import UserAvatar from '@/components/UserAvatar';
+
+export interface PlanDetails {
+  name: string;
+  color: string;
+}
 
 interface UserInfoProps {
   avatarUrl?: string;

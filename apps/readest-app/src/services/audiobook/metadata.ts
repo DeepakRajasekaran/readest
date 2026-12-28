@@ -11,6 +11,10 @@ export interface ParsedAudiobookFile {
   duration: number;
   title?: string;
   narrator?: string;
+  trackNumber?: number;
+  discNumber?: number;
+  codec?: string;
+  hasEmbeddedChapters?: boolean;
   chapters: AudiobookChapter[];
 }
 
@@ -89,12 +93,26 @@ export const parseAudiobookFile = async (
   const title = metadata.common.album?.trim() || metadata.common.work?.trim() || undefined;
   const narrator =
     metadata.common.albumArtist?.trim() || metadata.common.artist?.trim() || undefined;
+  const trackNumber =
+    typeof metadata.common.trackNumber === 'number' && metadata.common.trackNumber > 0
+      ? metadata.common.trackNumber
+      : undefined;
+  const discNumber =
+    typeof metadata.common.discNumber === 'number' && metadata.common.discNumber > 0
+      ? metadata.common.discNumber
+      : undefined;
+  const codec = metadata.format.codec?.trim() || undefined;
+  const hasEmbeddedChapters = (metadata.format.chapters?.length ?? 0) > 0;
   return {
     id: fileId,
     name: file.name,
     duration,
     ...(title ? { title } : {}),
     ...(narrator ? { narrator } : {}),
+    ...(trackNumber ? { trackNumber } : {}),
+    ...(discNumber ? { discNumber } : {}),
+    ...(codec ? { codec } : {}),
+    ...(hasEmbeddedChapters ? { hasEmbeddedChapters } : {}),
     chapters,
   };
 };

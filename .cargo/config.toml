@@ -3,3 +3,7 @@
 # Kept at the repo root: Android's Gradle step doesn't run cargo in src-tauri.
 [env]
 AWS_LC_SYS_NO_JITTER_ENTROPY = "1"
+# soundtouch-ffi builds its C++ without -fPIC. That links only where the compiler
+# makes position-independent code by default (Ubuntu does, Fedora doesn't).
+CXXFLAGS_x86_64_unknown_linux_gnu = "-fPIC"
+CXXFLAGS_aarch64_unknown_linux_gnu = "-fPIC"

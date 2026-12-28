@@ -325,6 +325,25 @@ export interface ObsidianSettings {
  */
 export type WebDAVBrowseSortByType = 'name' | 'modified' | 'created' | 'size';
 
+export interface LocalFolderSettings {
+  enabled: boolean;
+  /** User-selected directory synced by Syncthing, Resilio, rclone, SMB/NFS, etc. */
+  folderPath?: string;
+  syncProgress?: boolean;
+  syncNotes?: boolean;
+  syncBooks?: boolean;
+  syncFonts?: boolean;
+  syncSettings?: boolean;
+  syncStats?: boolean;
+  syncVocabulary?: boolean;
+  syncAlignments?: boolean;
+  fullSync?: boolean;
+  strategy?: KOSyncStrategy;
+  deviceId?: string;
+  lastSyncedAt?: number;
+  providerSelectedAt?: number;
+}
+
 export interface WebDAVSettings {
   enabled: boolean;
   serverUrl: string;
@@ -799,6 +818,7 @@ export interface SystemSettings {
   onedrive: OneDriveSettings;
   icloud: ICloudSettings;
   dropbox: DropboxSettings;
+  localFolder?: LocalFolderSettings;
 
   aiSettings: AISettings;
   /**

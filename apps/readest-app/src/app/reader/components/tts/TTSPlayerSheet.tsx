@@ -234,11 +234,10 @@ const TTSPlayerSheet = ({
   // download controls. Mirrors the cloud-sync paywall in IntegrationsPanel.
   const { userProfilePlan, customizationPurchased } = useQuotaStats();
   const isDownloadPremium = isTTSCacheAllowed(userProfilePlan ?? 'free', customizationPurchased);
-  // Only badge users who can't use it yet: signed out (known at once), or a
-  // resolved plan without the feature. Suppress it while a signed-in user's
-  // plan is still loading so it never flashes at an entitled user.
+  // Only badge users who can't use it: signed out, or a resolved plan without
+  // the feature, never a signed-in user whose plan is still loading.
   const premiumBadge =
-    !user || (userProfilePlan !== undefined && !isDownloadPremium) ? _('Premium') : undefined;
+    !isDownloadPremium && (!user || userProfilePlan !== undefined) ? _('Premium') : undefined;
 
   const [view, setView] = useState<SheetView>('main');
   const [voiceGroups, setVoiceGroups] = useState<TTSVoicesGroup[]>([]);

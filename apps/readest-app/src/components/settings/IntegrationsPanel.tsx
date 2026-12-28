@@ -41,6 +41,7 @@ import { useLocalSendStore } from '@/store/localsendStore';
 import { CatalogManager } from '@/app/opds/components/CatalogManager';
 import { saveSysSettings } from '@/helpers/settings';
 import { isCloudSyncAllowed } from '@/utils/access';
+import { isSupabaseConfigured } from '@/utils/supabase';
 import { isTauriAppPlatform, isWebAppPlatform } from '@/services/environment';
 import { canSignInToAniList } from '@/services/anilist/anilistOAuth';
 import {
@@ -71,6 +72,7 @@ import WebDAVForm from './integrations/WebDAVForm';
 import GoogleDriveForm from './integrations/GoogleDriveForm';
 import OneDriveForm from './integrations/OneDriveForm';
 import ICloudForm from './integrations/ICloudForm';
+import LocalFolderForm from './integrations/LocalFolderForm';
 import DropboxForm from './integrations/DropboxForm';
 import S3Form from './integrations/S3Form';
 import { persistCloudProviderEnabled } from './integrations/cloudSync';
@@ -106,6 +108,7 @@ type SubPage =
   | 's3'
   | 'onedrive'
   | 'icloud'
+  | 'local'
   | 'dropbox'
   | 'readest-cloud'
   | 'readwise'
@@ -141,6 +144,13 @@ const IntegrationsPanel: React.FC = () => {
   const { envConfig, appService } = useEnv();
   const { user } = useAuth();
   const { settings, requestedSubPage, setRequestedSubPage } = useSettingsStore();
+  const accountTip = isSupabaseConfigured && (
+    <li>
+      {_(
+        'App settings, reading statistics, and dictionaries still sync through your Readest account while signed in.',
+      )}
+    </li>
+  );
   const opdsCatalogs = useCustomOPDSStore((s) => s.catalogs);
   const opdsCount = opdsCatalogs.filter((c) => !c.deletedAt).length;
   const absServers = useABSServerStore((s) => s.servers);
@@ -171,6 +181,8 @@ const IntegrationsPanel: React.FC = () => {
   const icloudLastError = useFileSyncStore((s) => s.lastErrorByKind.icloud);
   const isDropboxSyncing = useFileSyncStore((s) => s.byKind.dropbox?.isSyncing ?? false);
   const dropboxLastError = useFileSyncStore((s) => s.lastErrorByKind.dropbox);
+  const isLocalSyncing = useFileSyncStore((s) => s.byKind.local?.isSyncing ?? false);
+  const localLastError = useFileSyncStore((s) => s.lastErrorByKind.local);
   // "Configured" for iCloud = the container is reachable (an entitled build
   // with an iCloud session). Probed once; Apple Tauri platforms only.
   const [icloudAvailable, setICloudAvailable] = useState(false);
@@ -180,10 +192,8 @@ const IntegrationsPanel: React.FC = () => {
       .then((s) => setICloudAvailable(!!s.available && !!s.documentsPath))
       .catch(() => setICloudAvailable(false));
   }, []);
-  // Third-party cloud sync will be a premium feature (any paid plan), but it is
-  // temporarily UNGATED while the feature stabilises — `isCloudSyncAllowed`
-  // returns true for every plan until `CLOUD_SYNC_REQUIRES_PREMIUM` is flipped
-  // back on. The `?? 'free'` keeps the (re-gated) loading state non-premium.
+  // All third-party cloud-sync backends are unlocked in this fork with no
+  // plan or login required.
   const { userProfilePlan, customizationPurchased } = useQuotaStats();
   const isCloudSyncPremium = isCloudSyncAllowed(userProfilePlan ?? 'free', customizationPurchased);
   const premiumBadge = shouldShowCloudProviderBadge({
@@ -195,12 +205,8 @@ const IntegrationsPanel: React.FC = () => {
     : undefined;
 
   const [subPage, setSubPage] = useState<SubPage>(null);
-  // Signed out goes straight to sign-in: /user would show "Loading profile..."
-  // before bouncing to /auth (#7755).
   const openPremiumProvider = (page: SubPage) => {
-    if (isCloudSyncPremium) setSubPage(page);
-    else if (user) navigateToProfile(router);
-    else navigateToLogin(router);
+    setSubPage(page);
   };
   const flowConnectors = useFlowConnectors();
   const flowState = useFlowState();
@@ -234,21 +240,6 @@ const IntegrationsPanel: React.FC = () => {
   // stick to the next open. Recognised values match the SubPage union.
   useEffect(() => {
     if (!requestedSubPage) return;
-    const isCloudRequest =
-      requestedSubPage === 'webdav' ||
-      requestedSubPage === 'gdrive' ||
-      requestedSubPage === 's3' ||
-      requestedSubPage === 'onedrive' ||
-      requestedSubPage === 'icloud' ||
-      requestedSubPage === 'dropbox' ||
-      requestedSubPage === 'cloudsync';
-    // Cloud-sync sub-pages are premium-gated. If the plan is still loading, wait
-    // (don't consume the request); once known, only honor it for paid plans.
-    if (isCloudRequest && !isCloudSyncPremium) {
-      if (userProfilePlan === undefined) return;
-      setRequestedSubPage(null);
-      return;
-    }
     if (
       requestedSubPage === 'kosync' ||
       requestedSubPage === 'bookorbit' ||
@@ -328,11 +319,7 @@ const IntegrationsPanel: React.FC = () => {
                   provider: _('WebDAV'),
                 })}
               </li>
-              <li>
-                {_(
-                  'App settings, reading statistics, and dictionaries still sync through your Readest account while signed in.',
-                )}
-              </li>
+              {accountTip}
             </Tips>
           </div>
         )}
@@ -358,11 +345,7 @@ const IntegrationsPanel: React.FC = () => {
                   provider: _('Google Drive'),
                 })}
               </li>
-              <li>
-                {_(
-                  'App settings, reading statistics, and dictionaries still sync through your Readest account while signed in.',
-                )}
-              </li>
+              {accountTip}
             </Tips>
           </div>
         )}
@@ -389,13 +372,7 @@ const IntegrationsPanel: React.FC = () => {
                 })}
               </li>
             }
-            {
-              <li>
-                {_(
-                  'App settings, reading statistics, and dictionaries still sync through your Readest account while signed in.',
-                )}
-              </li>
-            }
+            {accountTip}
             {
               <li>
                 {_(
@@ -432,14 +409,24 @@ const IntegrationsPanel: React.FC = () => {
                   provider: _('OneDrive'),
                 })}
               </li>
-              <li>
-                {_(
-                  'App settings, reading statistics, and dictionaries still sync through your Readest account while signed in.',
-                )}
-              </li>
+              {accountTip}
             </Tips>
           </div>
         )}
+      </div>
+    );
+  if (subPage === 'local')
+    return (
+      <div className='my-4 w-full'>
+        <SubPageHeader
+          parentLabel={_('Integrations')}
+          currentLabel={_('Local Folder / Syncthing')}
+          description={_(
+            'Sync your library, progress, highlights, settings, stats, vocabulary, and audiobook alignments via any local or Syncthing-managed folder.',
+          )}
+          onBack={() => setSubPage(null)}
+        />
+        <LocalFolderForm />
       </div>
     );
   if (subPage === 'icloud')
@@ -462,11 +449,7 @@ const IntegrationsPanel: React.FC = () => {
                   provider: _('iCloud'),
                 })}
               </li>
-              <li>
-                {_(
-                  'App settings, reading statistics, and dictionaries still sync through your Readest account while signed in.',
-                )}
-              </li>
+              {accountTip}
             </Tips>
           </div>
         )}
@@ -490,11 +473,7 @@ const IntegrationsPanel: React.FC = () => {
                   provider: _('Dropbox'),
                 })}
               </li>
-              <li>
-                {_(
-                  'App settings, reading statistics, and dictionaries still sync through your Readest account while signed in.',
-                )}
-              </li>
+              {accountTip}
             </Tips>
           </div>
         )}
@@ -708,6 +687,16 @@ const IntegrationsPanel: React.FC = () => {
     syncBooks: settings.icloud?.syncBooks ?? false,
     booksBackedUpElsewhere: booksBackedUpBy('icloud'),
   });
+  const localConfigured = !!settings.localFolder?.folderPath;
+  const localStatus = getThirdPartyRowStatus(_, {
+    enabled: !!settings.localFolder?.enabled && localConfigured,
+    configured: localConfigured,
+    syncing: isLocalSyncing,
+    paused: false,
+    lastError: localLastError,
+    syncBooks: settings.localFolder?.syncBooks ?? false,
+    booksBackedUpElsewhere: booksBackedUpBy('local'),
+  });
   const dropboxConfigured = !!settings.dropbox?.accountLabel;
   const dropboxStatus = getThirdPartyRowStatus(_, {
     enabled: !!settings.dropbox?.enabled,
@@ -876,16 +865,18 @@ const IntegrationsPanel: React.FC = () => {
             role='group'
             aria-label={_('Cloud sync providers')}
           >
-            <CloudProviderRow
-              icon={RiCloudFill}
-              title={_('Readest Cloud')}
-              status={readestStatus}
-              checked={!!user && readestEnabled}
-              canToggle={!!user}
-              onToggle={(next) => toggleCloudProvider('readest', next)}
-              onOpen={() => (user ? setSubPage('readest-cloud') : navigateToLogin(router))}
-              toggleLabel={_('Sync with Readest Cloud')}
-            />
+            {isSupabaseConfigured && (
+              <CloudProviderRow
+                icon={RiCloudFill}
+                title={_('Readest Cloud')}
+                status={readestStatus}
+                checked={!!user && readestEnabled}
+                canToggle={!!user}
+                onToggle={(next) => toggleCloudProvider('readest', next)}
+                onOpen={() => (user ? setSubPage('readest-cloud') : navigateToLogin(router))}
+                toggleLabel={_('Sync with Readest Cloud')}
+              />
+            )}
             {/* Third-party providers are premium: every row carries the tier
                 badge; on a free plan the checkbox is disabled and opening a
                 row routes to the upgrade page instead of the config sub-page. */}
@@ -993,6 +984,22 @@ const IntegrationsPanel: React.FC = () => {
                 toggleLabel={_('Sync with iCloud')}
               />
             )}
+            {!isWebAppPlatform() && (
+              <CloudProviderRow
+                icon={RiCloudLine}
+                title={_('Local Folder / Syncthing')}
+                status={localStatus}
+                checked={!!settings.localFolder?.enabled && localConfigured}
+                canToggle={canToggleCloudProvider({
+                  isPremium: true,
+                  isConfigured: localConfigured,
+                  isEnabled: !!settings.localFolder?.enabled,
+                })}
+                onToggle={(next) => toggleCloudProvider('local', next)}
+                onOpen={() => setSubPage('local')}
+                toggleLabel={_('Sync with Local Folder')}
+              />
+            )}
           </div>
         </div>
         {providers.length === 0 && (
@@ -1003,11 +1010,7 @@ const IntegrationsPanel: React.FC = () => {
                   'Library sync is off. Your books, progress, and annotations stay on this device.',
                 )}
               </li>
-              <li>
-                {_(
-                  'App settings, reading statistics, and dictionaries still sync through your Readest account while signed in.',
-                )}
-              </li>
+              {accountTip}
             </Tips>
           </div>
         )}
@@ -1029,12 +1032,14 @@ const IntegrationsPanel: React.FC = () => {
               status={absStatus}
               onClick={() => setSubPage('audiobookshelf')}
             />
-            <IntegrationRow
-              icon={RiSendPlaneLine}
-              title={_('Send to Readest')}
-              status={_('Email books to your library')}
-              onClick={() => setSubPage('send')}
-            />
+            {isSupabaseConfigured && (
+              <IntegrationRow
+                icon={RiSendPlaneLine}
+                title={_('Send to Readest')}
+                status={_('Email books to your library')}
+                onClick={() => setSubPage('send')}
+              />
+            )}
           </div>
         </div>
       </div>

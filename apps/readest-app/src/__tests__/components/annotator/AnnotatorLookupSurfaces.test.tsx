@@ -430,6 +430,7 @@ vi.mock('@/app/reader/components/annotator/ProofreadPopup', () => ({
 }));
 
 import Annotator from '@/app/reader/components/annotator/Annotator';
+import { useCustomTranslatorStore } from '@/store/customTranslatorStore';
 import { useXRayStore } from '@/services/xray/xrayService';
 import { useDictionaryDockStore } from '@/store/dictionaryDockStore';
 
@@ -482,6 +483,16 @@ const republishSelectionWithSuppressedHandles = async () => {
   });
 };
 
+const ownAI = {
+  id: 'llm',
+  type: 'openai-compatible' as const,
+  name: 'LLM',
+  baseUrl: 'http://192.168.1.70:11434/v1',
+  model: 'gemma3',
+  addedAt: 1,
+  updatedAt: 1,
+};
+
 beforeEach(() => {
   h.actions = null;
   h.appService = {};
@@ -498,6 +509,7 @@ beforeEach(() => {
   h.viewSettings.translateTargetLang = '';
   h.token = 'eyJhbGciOiJub25lIn0.eyJwbGFuIjoicHJvIn0.sig';
   h.setSelection = null;
+  useCustomTranslatorStore.setState({ translators: [ownAI], loaded: true });
   h.viewSettings.enableAnnotationQuickActions = false;
   h.viewSettings.annotationQuickAction = '';
   h.restoreSelectionRange.mockReturnValue(true);
@@ -614,10 +626,13 @@ describe('the Context Dictionary tool (#7497)', () => {
     expect(screen.getByTestId('dictionary-surface').dataset['contextOnly']).toBe('false');
   });
 
-  // Without an AI translator of their own, a signed-in reader asks Readest Cloud's.
   test.each([
-    ['signed in without an AI translator', false, () => {}],
-    ['signed out', true, () => (h.token = null)],
+    ['open with an AI of the reader, signed out', false, () => (h.token = null)],
+    [
+      'closed without one, signed in',
+      true,
+      () => useCustomTranslatorStore.setState({ translators: [], loaded: true }),
+    ],
   ])('is %s: disabled %s', async (_name, disabled, withhold) => {
     withhold();
     h.viewSettings.annotationToolbarItems = ['contextdictionary'];
@@ -705,10 +720,13 @@ describe('the X-Ray tool', () => {
     expect(h.notebook.setNotebookActiveTab).toHaveBeenCalledWith('xray');
   });
 
-  // Without an AI translator of their own, a signed-in reader asks Readest Cloud's.
   test.each([
-    ['signed in without an AI translator', false, () => {}],
-    ['signed out', true, () => (h.token = null)],
+    ['open with an AI of the reader, signed out', false, () => (h.token = null)],
+    [
+      'closed without one, signed in',
+      true,
+      () => useCustomTranslatorStore.setState({ translators: [], loaded: true }),
+    ],
   ])('is %s: disabled %s', async (_name, disabled, withhold) => {
     withhold();
     h.viewSettings.annotationToolbarItems = ['xray'];

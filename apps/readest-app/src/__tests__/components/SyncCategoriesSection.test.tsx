@@ -249,7 +249,7 @@ describe('SyncCategoriesSection', () => {
     expect(row('Dictionaries').closest('li')!.textContent).not.toContain('Readest Cloud');
   });
 
-  test('shows Local only when no cloud sync provider is active and paused notice when third-party is paused', () => {
+  test('shows Local only when no cloud sync provider is active, and never pauses the own cloud', () => {
     useSettingsStore.setState({
       settings: { ...base, readestCloud: { enabled: false } },
     } as never);
@@ -271,24 +271,7 @@ describe('SyncCategoriesSection', () => {
     } as never);
     renderSection('free');
 
-    expect(
-      screen.getByText('Paused on Google Drive — upgrade or enable Readest Cloud to resume'),
-    ).toBeTruthy();
-    expect(row('Books').closest('li')!.textContent).toContain('Local only');
-  });
-
-  test('says the third-party provider is paused while Readest Cloud keeps syncing', () => {
-    useSettingsStore.setState({
-      settings: { ...base, readestCloud: { enabled: true }, googleDrive: { enabled: true } },
-    } as never);
-    renderSection('free');
-
-    expect(
-      screen.getByText('Synced to Readest Cloud; paused on Google Drive — upgrade to resume'),
-    ).toBeTruthy();
-    // Only Readest Cloud is syncing, which the subtitle already says.
-    const booksLi = row('Books').closest('li')!.textContent;
-    expect(booksLi).not.toContain('Readest Cloud');
-    expect(booksLi).not.toContain('Google Drive');
+    expect(screen.getByText('Synced to Google Drive')).toBeTruthy();
+    expect(row('Books').closest('li')!.textContent).not.toContain('Local only');
   });
 });

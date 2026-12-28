@@ -147,15 +147,6 @@ describe('TTSVoicesPage', () => {
     expect(TTSUtils.getDefaultVoice('en')?.voiceId).toBe('en-GB-OliverNeural');
   });
 
-  it('a voice the plan lacks can be previewed but leads to the plans to be chosen', async () => {
-    renderPage();
-    fireEvent.click(await screen.findByText('Ethan'));
-    expect(state.push).toHaveBeenCalledWith(expect.stringMatching(/^\/user/));
-    expect(TTSUtils.getDefaultVoice('en')).toBeNull();
-    fireEvent.click(screen.getByLabelText('Preview Ethan'));
-    await waitFor(() => expect(state.play).toHaveBeenCalled());
-  });
-
   it('from the library, a preview reads a sample in the voice’s own language', async () => {
     renderPage();
     fireEvent.click(await screen.findByLabelText('Preview Oliver'));
@@ -285,7 +276,10 @@ describe('TTSVoicesPage', () => {
     await screen.findByText('Heart');
     pickEngine('Readest Voice');
     const shown = engineSelect().value;
-    fireEvent.click(screen.getByText('Ethan'));
+    state.user = null;
+    cleanup();
+    renderPage({ onLeave, initialSection: shown });
+    fireEvent.click(await screen.findByLabelText('Preview Heart'));
     expect(onLeave).toHaveBeenCalledWith(shown);
     cleanup();
 

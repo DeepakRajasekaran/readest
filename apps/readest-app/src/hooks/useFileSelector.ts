@@ -79,6 +79,21 @@ const selectFileWeb = (options: FileSelectorOptions): Promise<File[]> => {
   });
 };
 
+export const selectDirectoryWeb = (): Promise<File[]> => {
+  return new Promise((resolve) => {
+    const fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.multiple = true;
+    fileInput.setAttribute('webkitdirectory', '');
+    fileInput.setAttribute('directory', '');
+    fileInput.click();
+
+    fileInput.onchange = () => {
+      resolve(Array.from(fileInput.files || []));
+    };
+  });
+};
+
 /**
  * Resolve the real display name (with extension) for a picked Tauri path.
  *
@@ -239,8 +254,24 @@ export const FILE_SELECTION_PRESETS = {
     dialogTitle: _('Select Video'),
   },
   audio: {
-    accept: 'audio/*,.m4b',
-    extensions: ['mp3', 'wav', 'ogg', 'flac', 'm4a', 'm4b'],
+    accept:
+      'audio/*,.m4b,.m4p,.opus,.oga,.mka,.wma,.smil,.srt,.vtt,.lrc,.cue,.m3u,.m3u8,.json,.txt',
+    extensions: [
+      'mp3',
+      'm4a',
+      'm4b',
+      'm4p',
+      'aac',
+      'mp4',
+      'ogg',
+      'oga',
+      'opus',
+      'flac',
+      'wav',
+      'webm',
+      'mka',
+      'wma',
+    ],
     dialogTitle: _('Select Audio'),
   },
   books: {

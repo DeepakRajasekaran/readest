@@ -51,6 +51,19 @@ export const SYNC_BOOK_ARTICLES_DIR = 'articles';
 // `fonts/<contentId>/`. Also additive: older clients never read either.
 export const SYNC_FONTS_FILE = 'fonts.json';
 export const SYNC_FONTS_DIR = 'fonts';
+// Used by extendedData.ts and saltStore.ts only, which nothing calls.
+export const SYNC_SETTINGS_FILE = 'settings.json';
+export const SYNC_BOOKSHELVES_FILE = 'bookshelves.json';
+export const SYNC_STATS_DIR = 'stats';
+export const SYNC_VOCABULARY_FILE = 'vocabulary.json';
+export const SYNC_CRYPTO_SALT_FILE = 'crypto-salt.json';
+export const SYNC_BOOK_AUDIOBOOK_META_FILE = 'audiobook-meta.json';
+export const SYNC_BOOK_ALIGNMENTS_DIR = 'alignments';
+// Rows that sync without a Readest account, a file per device and table
+// (`devices/<table>/<device id>.<part>.json`), additive the same way.
+export const SYNC_DEVICES_DIR = 'devices';
+// What was heard in a paired audiobook, additive the same way.
+export const SYNC_BOOK_TRANSCRIPTS_DIR = 'transcripts';
 
 /**
  * Normalise the user-entered rootPath so the rest of the code can rely on
@@ -101,6 +114,10 @@ export const buildLibraryPath = (rootPath: string): string =>
 /** Absolute path of the fonts.json index. */
 export const buildFontsIndexPath = (rootPath: string): string =>
   join(buildBasePath(rootPath), SYNC_FONTS_FILE);
+
+/** Absolute path of the directory with every device's rows of one table. */
+export const buildDeviceTableDirPath = (rootPath: string, table: string): string =>
+  join(buildBasePath(rootPath), SYNC_DEVICES_DIR, table);
 
 /** Absolute path of one font's directory, keyed by its contentId. */
 export const buildFontDirPath = (rootPath: string, contentId: string): string =>

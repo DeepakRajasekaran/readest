@@ -3,6 +3,8 @@ import type {
   AudiobookChapter,
   AudiobookChapterMapping,
   AudiobookFile,
+  AudiobookLayoutKind,
+  AudiobookSidecar,
   PairedAudiobook,
 } from '@/types/book';
 import type { AppService } from '@/types/system';
@@ -16,7 +18,15 @@ export type AudiobookStorage = Pick<
 export interface AudiobookImportFile {
   file: File;
   sourcePath?: string;
+  relativePath?: string;
   metadata: ParsedAudiobookFile;
+}
+
+export interface AudiobookPersistOptions {
+  storageMode?: 'copied' | 'linked';
+  rootFolder?: string;
+  layoutKind?: AudiobookLayoutKind;
+  sidecars?: AudiobookSidecar[];
 }
 
 export const getAudiobookDirectory = (bookHash: string): string => `${bookHash}/audiobook`;
@@ -33,12 +43,20 @@ export const isAudiobookFilePath = (bookHash: string, path: string): boolean => 
   );
 };
 
+export const getAudiobookAlignmentsDirectory = (bookHash: string): string =>
+  `${getAudiobookDirectory(bookHash)}/alignments`;
+
+export const getAudiobookTranscriptsDirectory = (bookHash: string): string =>
+  `${getAudiobookDirectory(bookHash)}/transcripts`;
+
 const deleteAudiobookFiles = async (
   storage: AudiobookStorage,
   bookHash: string,
   files: AudiobookFile[],
 ): Promise<void> => {
   for (const file of files) {
+    // Never delete in-place user files outside the app's Books directory.
+    if (file.linked) continue;
     if (isAudiobookFilePath(bookHash, file.path)) {
       await storage.deleteFile(file.path, 'Books');
     }
@@ -51,33 +69,56 @@ export const importPairedAudiobook = async (
   mappings: AudiobookChapterMapping[],
   importFiles: AudiobookImportFile[],
   previous?: PairedAudiobook,
+  options: AudiobookPersistOptions = {},
 ): Promise<PairedAudiobook> => {
-  const directory = getAudiobookDirectory(bookHash);
-  await storage.createDir(directory, 'Books', true);
+  const linkInPlace =
+    options.storageMode === 'linked' && importFiles.every((item) => Boolean(item.sourcePath));
   const createdAt = Math.max(Date.now(), (previous?.createdAt ?? 0) + 1);
-
   const files: AudiobookFile[] = [];
   const createdPaths: string[] = [];
-  try {
-    for (const { file, sourcePath, metadata } of importFiles) {
-      const filename = `${createdAt}-${metadata.id}-${makeSafeFilename(metadata.name)}`;
-      const path = `${directory}/${filename}`;
-      createdPaths.push(path);
-      if (sourcePath) {
-        await storage.copyFile(sourcePath, 'None', path, 'Books');
-      } else {
-        await storage.writeFile(path, 'Books', file);
-      }
+
+  if (linkInPlace) {
+    for (const { sourcePath, relativePath, metadata } of importFiles) {
       files.push({
         id: metadata.id,
         name: metadata.name,
-        path,
+        path: sourcePath!,
         duration: metadata.duration,
+        linked: true,
+        ...(relativePath ? { relativePath } : {}),
+        ...(metadata.discNumber ? { discNumber: metadata.discNumber } : {}),
+        ...(metadata.trackNumber ? { trackNumber: metadata.trackNumber } : {}),
+        ...(metadata.codec ? { codec: metadata.codec } : {}),
       });
     }
-  } catch (error) {
-    await Promise.allSettled(createdPaths.map((path) => storage.deleteFile(path, 'Books')));
-    throw error;
+  } else {
+    const directory = getAudiobookDirectory(bookHash);
+    await storage.createDir(directory, 'Books', true);
+    try {
+      for (const { file, sourcePath, relativePath, metadata } of importFiles) {
+        const filename = `${createdAt}-${metadata.id}-${makeSafeFilename(metadata.name)}`;
+        const path = `${directory}/${filename}`;
+        createdPaths.push(path);
+        if (sourcePath) {
+          await storage.copyFile(sourcePath, 'None', path, 'Books');
+        } else {
+          await storage.writeFile(path, 'Books', file);
+        }
+        files.push({
+          id: metadata.id,
+          name: metadata.name,
+          path,
+          duration: metadata.duration,
+          ...(relativePath ? { relativePath } : {}),
+          ...(metadata.discNumber ? { discNumber: metadata.discNumber } : {}),
+          ...(metadata.trackNumber ? { trackNumber: metadata.trackNumber } : {}),
+          ...(metadata.codec ? { codec: metadata.codec } : {}),
+        });
+      }
+    } catch (error) {
+      await Promise.allSettled(createdPaths.map((path) => storage.deleteFile(path, 'Books')));
+      throw error;
+    }
   }
 
   const title = importFiles.find(({ metadata }) => metadata.title)?.metadata.title;
@@ -86,6 +127,10 @@ export const importPairedAudiobook = async (
     version: 1,
     ...(title ? { title } : {}),
     ...(narrator ? { narrator } : {}),
+    storageMode: linkInPlace ? 'linked' : 'copied',
+    ...(options.rootFolder ? { rootFolder: options.rootFolder } : {}),
+    ...(options.layoutKind ? { layoutKind: options.layoutKind } : {}),
+    ...(options.sidecars?.length ? { sidecars: options.sidecars } : {}),
     files,
     chapters: importFiles.flatMap(({ metadata }) => metadata.chapters),
     mappings,
@@ -100,6 +145,7 @@ export const replacePairedAudiobook = async (
   importFiles: AudiobookImportFile[],
   previous: PairedAudiobook | undefined,
   persist: (association: PairedAudiobook) => Promise<void>,
+  options: AudiobookPersistOptions = {},
 ): Promise<PairedAudiobook> => {
   const association = await importPairedAudiobook(
     storage,
@@ -107,12 +153,15 @@ export const replacePairedAudiobook = async (
     mappings,
     importFiles,
     previous,
+    options,
   );
   try {
     await persist(association);
   } catch (error) {
     await Promise.allSettled(
-      association.files.map((file) => storage.deleteFile(file.path, 'Books')),
+      association.files
+        .filter((file) => !file.linked)
+        .map((file) => storage.deleteFile(file.path, 'Books')),
     );
     throw error;
   }
@@ -167,6 +216,7 @@ export const addPairedAudiobookFiles = async (
       [...previous.chapters, ...added.chapters],
     ),
     mappings,
+    ...(previous.textSynced === undefined ? {} : { textSynced: false }),
     createdAt: added.createdAt,
   };
   try {
@@ -206,7 +256,10 @@ export const removePairedAudiobook = async (
   persist: (association: undefined) => Promise<void>,
 ): Promise<void> => {
   await persist(undefined);
-  // A streamed pairing never created the directory.
+  // Streamed pairings never created the directory.
   if (association.source) return;
-  await storage.deleteDir(getAudiobookDirectory(bookHash), 'Books', true);
+  const removal = storage.deleteDir(getAudiobookDirectory(bookHash), 'Books', true);
+  // Linked recordings stay where they are. The directory then holds only what
+  // syncing the text made, and is not there without it.
+  await (association.storageMode === 'linked' ? removal.catch(() => {}) : removal);
 };

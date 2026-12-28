@@ -41,6 +41,7 @@ import {
   applyRemoteSettings,
   clearStoredEncryptedHashes,
   getStoredLastSeenCipher,
+  publishMissingSettings,
   publishSettingsIfChanged,
 } from '@/services/sync/replicaSettingsSync';
 import { useSettingsStore } from '@/store/settingsStore';
@@ -64,7 +65,9 @@ import type { OPDSCatalog } from '@/types/opds';
 import type { ABSServer } from '@/types/audiobookshelf';
 import type { CustomTranslator, TranslationPrompt } from '@/types/translation';
 import type { CustomTTSService } from '@/types/customTTS';
-import type { Hlc, ReplicaRow } from '@/types/replica';
+import { OWN_CLOUD_USER_ID, type Hlc, type ReplicaRow } from '@/types/replica';
+import { getActiveFileSyncBackends } from '@/services/sync/cloudSyncProvider';
+import { getSyncOwner, isOwnCloudActive } from '@/services/sync/ownCloud/owner';
 import type { SystemSettings } from '@/types/settings';
 
 export type ReplicaKind =
@@ -128,6 +131,10 @@ let lastForegroundPullAt = 0;
 // short-circuit when there is no signed-in user (no point hitting
 // /api/sync — it would 401 anyway). Kept in sync by the hook.
 let hasCurrentUser = false;
+
+const isSignedInOrOwnCloud = async (): Promise<boolean> =>
+  !!(await getAccessToken()) || isOwnCloudActive();
+
 // Shared promise for the boot-time settings pull. All other kinds'
 // boot pulls await this so applyRemoteSettings has a chance to seed
 // `lastPublishedFields` with server-authoritative values before
@@ -229,7 +236,7 @@ const buildReplicaPullDeps = <T extends ReplicaLocalRecord>(
     ? undefined
     : async () => {
         if (!isSyncCategoryEnabled(config.kind)) return false;
-        return !!(await getAccessToken());
+        return isSignedInOrOwnCloud();
       },
 });
 
@@ -392,7 +399,7 @@ const runPullForKind = async (
       await replayBookshelfOperations(envConfig);
       // Batched rows already passed the category/auth gates and advanced the
       // cursor, so apply them even if those gates change after the fetch.
-      if (!pullOverride && (!isSyncCategoryEnabled('bookshelf') || !(await getAccessToken())))
+      if (!pullOverride && (!isSyncCategoryEnabled('bookshelf') || !(await isSignedInOrOwnCloud())))
         return;
       const rows = await (pullOverride ? pullOverride() : ctx.manager.pull('bookshelf', pullOpts));
       await applyRemoteBookshelfRows(envConfig, rows);
@@ -620,7 +627,17 @@ const ensureSettingsBootPulled = (service: AppService, envConfig: EnvConfigType)
     .finally(() => {
       pullInFlight.delete('settings');
     });
+  void settingsBootPullPromise.then(shareSettingsWithOwnCloud).catch((err) => {
+    console.warn('sharing settings with the own cloud failed', err);
+  });
   return settingsBootPullPromise;
+};
+
+const shareSettingsWithOwnCloud = async (): Promise<void> => {
+  if (!isSyncCategoryEnabled('settings')) return;
+  if ((await getSyncOwner()) !== OWN_CLOUD_USER_ID) return;
+  const rows = await getReplicaSync()?.manager.pull('settings', { since: null });
+  if (rows) await publishMissingSettings(useSettingsStore.getState().settings, rows[0]);
 };
 
 /**
@@ -672,6 +689,9 @@ export const useReplicaPull = ({
 }: UseReplicaPullOpts): void => {
   const { envConfig, appService } = useEnv();
   const { user } = useAuth();
+  const hasOwnCloud = useSettingsStore((s) => getActiveFileSyncBackends(s.settings).length > 0);
+  // Which account to sync with, if any.
+  const owner = user ?? hasOwnCloud;
   // Stable cache key so the effect doesn't re-run when the caller
   // passes a freshly-allocated array literal each render.
   const kindsKey = kinds.join(',');
@@ -681,12 +701,12 @@ export const useReplicaPull = ({
   // change (Supabase TOKEN_REFRESHED reissues the user object on
   // foreground / refresh) doesn't tear down the boot-pull effect.
   useEffect(() => {
-    hasCurrentUser = !!user;
-  }, [user]);
+    hasCurrentUser = !!owner;
+  }, [owner]);
 
   useEffect(() => {
     if (!appService) return;
-    if (!user) return;
+    if (!owner) return;
 
     for (const kind of kinds) registeredKinds.add(kind);
 
@@ -793,7 +813,7 @@ export const useReplicaPull = ({
       if (unsubscribe) unsubscribe();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kindsKey, appService, envConfig, delayMs, user]);
+  }, [kindsKey, appService, envConfig, delayMs, owner]);
 };
 
 /** Test seam — clear all module-level state and tear down listeners. */

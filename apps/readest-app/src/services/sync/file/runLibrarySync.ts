@@ -51,6 +51,7 @@ export const canBackendRun = (kind: FileSyncBackendKind): boolean => {
   if (kind === 'dropbox' && isWebAppPlatform() && !hasValidWebDropboxToken()) return false;
   if (kind === 'onedrive' && isWebAppPlatform() && !hasValidWebOneDriveToken()) return false;
   if (kind === 'icloud' && !isICloudSupportedPlatform()) return false;
+  if (kind === 'local' && isWebAppPlatform()) return false;
   return true;
 };
 

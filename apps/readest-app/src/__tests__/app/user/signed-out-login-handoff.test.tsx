@@ -39,28 +39,16 @@ vi.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => (key: string, params?: Record<string, string | number>) =>
     params ? key.replace(/\{\{(\w+)\}\}/g, (_match, name) => String(params[name] ?? '')) : key,
 }));
+vi.mock('@/utils/supabase', () => ({ isSupabaseConfigured: true }));
 vi.mock('@/hooks/useUserActions', () => ({ useUserActions: () => mocks.userActions }));
-vi.mock('@/hooks/useAvailablePlans', () => ({
-  useAvailablePlans: () => ({ availablePlans: [], iapAvailable: true }),
-}));
 vi.mock('@/utils/nav', () => ({ navigateBackFromProfile: vi.fn() }));
 vi.mock('@/utils/event', () => ({ eventDispatcher: { dispatch: mocks.dispatch } }));
 vi.mock('@/services/environment', () => ({ isTauriAppPlatform: () => false }));
-vi.mock('@/libs/payment/iap/client', () => ({
-  purchaseIAPProduct: vi.fn(),
-  restoreIAPPurchases: vi.fn(),
-  verifyGooglePurchaseProducts: vi.fn(),
-  verifyApplePurchaseProducts: vi.fn(),
-  getSubscriptionSuccessUrl: vi.fn(),
-}));
-vi.mock('@/libs/payment/stripe/client', () => ({}));
 vi.mock('@/components/LegalLinks', () => ({ default: () => null }));
 vi.mock('@/components/Spinner', () => ({ default: () => null }));
 vi.mock('@/components/Toast', () => ({ Toast: () => null }));
 vi.mock('@/app/user/components/Header', () => ({ default: () => null }));
 vi.mock('@/app/user/components/UserInfo', () => ({ default: () => null }));
-vi.mock('@/app/user/components/UsageStats', () => ({ default: () => null }));
-vi.mock('@/app/user/components/PlansComparison', () => ({ default: () => null }));
 vi.mock('@/app/user/components/StorageManager', () => ({ default: () => null }));
 vi.mock('@/app/user/components/SharedLinksSection', () => ({ default: () => null }));
 vi.mock('@/app/user/components/SyncPassphraseSection', () => ({
@@ -68,13 +56,6 @@ vi.mock('@/app/user/components/SyncPassphraseSection', () => ({
 }));
 vi.mock('@/app/user/components/SyncCategoriesSection', () => ({
   SyncCategoriesSection: () => null,
-}));
-vi.mock('@/app/user/components/Checkout', () => ({ default: () => null }));
-vi.mock('@/app/user/components/gift/GiftCardsSection', () => ({ default: () => null }));
-vi.mock('@/libs/payment/gift/client', () => ({
-  claimGiftCards: vi.fn(),
-  fetchGiftCards: vi.fn(),
-  fetchGiftPrices: vi.fn().mockResolvedValue([]),
 }));
 
 afterEach(() => {
@@ -107,23 +88,4 @@ it('stays out of the way while its Sign Out opens the library', () => {
   act(() => vi.advanceTimersByTime(1000));
 
   expect(mocks.router.replace).not.toHaveBeenCalled();
-});
-
-// A gift link opened signed out comes back to the Gift Cards view with its
-// code once the user has signed in.
-it('keeps a gift link as the redirect', () => {
-  vi.useFakeTimers();
-  mocks.params = new URLSearchParams({ gift: 'ABCD1234EFGH5678' });
-  // The page takes the code out of its URL first, as a real router would.
-  mocks.router.replace.mockImplementationOnce((url: string) => {
-    mocks.params = new URLSearchParams(url.split('?')[1]);
-  });
-  const { rerender } = render(<ProfilePage />);
-  rerender(<ProfilePage />);
-
-  act(() => vi.advanceTimersByTime(1000));
-
-  expect(mocks.router.replace).toHaveBeenCalledWith(
-    `/auth?redirect=${encodeURIComponent('/user?gift=ABCD1234EFGH5678')}`,
-  );
 });

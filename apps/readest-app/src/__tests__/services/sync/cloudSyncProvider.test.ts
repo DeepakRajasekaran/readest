@@ -20,7 +20,6 @@ import {
   isReadestCloudEnabled,
   isReadestCloudStorageActive,
   resolveCloudSyncGate,
-  setCachedCustomizationPurchased,
   setCachedUserPlan,
   settingsKeyForBackend,
 } from '@/services/sync/cloudSyncProvider';
@@ -50,13 +49,13 @@ describe('resolveCloudSyncGate', () => {
     });
   });
 
-  test('third-party provider stays enabled but paused when disallowed (no silent readest fallback)', () => {
+  test('a third-party provider runs on any plan', () => {
     vi.mocked(isCloudSyncAllowed).mockReturnValue(false);
     const settings = makeSettings({ webdav: { enabled: true } } as Partial<SystemSettings>);
     expect(resolveCloudSyncGate(settings, 'free')).toEqual({
       readest: false,
       backends: ['webdav'],
-      paused: true,
+      paused: false,
     });
   });
 
@@ -67,24 +66,6 @@ describe('resolveCloudSyncGate', () => {
       backends: ['gdrive'],
       paused: false,
     });
-  });
-
-  test('falls back to the cached user plan when no plan argument is given', () => {
-    vi.mocked(isCloudSyncAllowed).mockImplementation((plan) => plan !== 'free');
-    const settings = makeSettings({ webdav: { enabled: true } } as Partial<SystemSettings>);
-
-    setCachedUserPlan('free');
-    expect(resolveCloudSyncGate(settings).paused).toBe(true);
-
-    setCachedUserPlan('pro');
-    expect(resolveCloudSyncGate(settings).paused).toBe(false);
-  });
-
-  test('undefined cached plan is treated as free', () => {
-    vi.mocked(isCloudSyncAllowed).mockImplementation((plan) => plan !== 'free');
-    const settings = makeSettings({ webdav: { enabled: true } } as Partial<SystemSettings>);
-    setCachedUserPlan(undefined);
-    expect(resolveCloudSyncGate(settings).paused).toBe(true);
   });
 });
 
@@ -243,7 +224,7 @@ describe('resolveCloudSyncGate (readest + backends together)', () => {
     expect(gate).toEqual({ readest: true, backends: ['gdrive'], paused: false });
   });
 
-  test('pauses every backend at once on a plan without cloud sync', () => {
+  test('runs every backend on any plan', () => {
     vi.mocked(isCloudSyncAllowed).mockReturnValue(false);
     const settings = s({
       readestCloud: { enabled: true },
@@ -254,8 +235,8 @@ describe('resolveCloudSyncGate (readest + backends together)', () => {
     // Readest Cloud keeps running because the user asked for it, not as a fallback.
     expect(gate.readest).toBe(true);
     expect(gate.backends).toEqual(['webdav', 'gdrive']);
-    expect(gate.paused).toBe(true);
-    expect(getActiveFileSyncBackends(settings, 'free')).toEqual([]);
+    expect(gate.paused).toBe(false);
+    expect(getActiveFileSyncBackends(settings, 'free')).toEqual(['webdav', 'gdrive']);
   });
 });
 
@@ -323,25 +304,5 @@ describe('dropbox backend kind', () => {
     const settings = s({ dropbox: { enabled: true, syncBooks: false } } as never);
     expect(applySyncBooksAutoEnable(settings)).toBe(true);
     expect(settings.dropbox?.syncBooks).toBe(true);
-  });
-});
-
-// The cache is read synchronously by non-React gates, so a signed-out session
-// must not keep the previous account's entitlement. `useQuotaStats` clears it
-// on logout; this pins the wiring that clear depends on.
-describe('resolveCloudSyncGate — cached customization entitlement', () => {
-  const webdavOn = () => makeSettings({ webdav: { enabled: true } } as Partial<SystemSettings>);
-
-  test('passes the cached unlock through to the gate', () => {
-    setCachedCustomizationPurchased(true);
-    resolveCloudSyncGate(webdavOn(), 'free');
-    expect(isCloudSyncAllowed).toHaveBeenCalledWith('free', true);
-  });
-
-  test('passes false once the cache is cleared on sign-out', () => {
-    setCachedCustomizationPurchased(true);
-    setCachedCustomizationPurchased(false);
-    resolveCloudSyncGate(webdavOn(), 'free');
-    expect(isCloudSyncAllowed).toHaveBeenCalledWith('free', false);
   });
 });

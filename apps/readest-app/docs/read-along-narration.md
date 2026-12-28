@@ -82,21 +82,40 @@ forced-alignment library underneath several such tools).
 
 Readest deliberately does **not** infer sentence or word timings itself. Tools
 like Storyteller remain the route to exact phrase-level highlighting. Pairing a
-separate audiobook instead provides chapter-level alignment for navigation and
-playback, without drawing a text highlight that would imply finer timing.
+separate audiobook gives chapter-level alignment at once, and sentence-level
+highlighting once its text is synced (see **Text sync** below).
 
 ### Pairing a separate audiobook
 
 The pairing wizard follows Continuum's anchor-and-review flow:
 
 1. Open a reflowable EPUB's book menu and choose **Pair Audiobook**.
-2. Select one M4B file or a naturally ordered set of MP3/M4A tracks, or, when
-   an Audiobookshelf server is configured, **Choose from Audiobookshelf** and
-   pick one of its audiobooks to stream instead.
-3. Choose one ebook chapter and the audio chapter or track known to match it.
-4. Readest fills the mapping in both directions by position. Review every row,
-   leave ebook chapters without audio, reuse an audio chapter where necessary,
-   and ignore extra tracks before creating the association.
+2. Choose a folder or a single audio file, or, when an Audiobookshelf server is
+   configured, one of its audiobooks to stream instead. A folder can hold one
+   file, a file per chapter, discs in subfolders or parts cut anywhere. Files
+   beside the audio that time it (cue sheets, SRT, VTT, SMIL) are read too.
+3. Readest matches the recording to the book by titles and numbers, and by
+   length where the recording isn't cut at the book's chapters
+   (`src/services/audiobook/autoMatch.ts`). Review the rows and correct any.
+4. Pairing starts the text sync.
+
+### Text sync
+
+`src/services/audiobook/align/` finds when each sentence is spoken. On desktop
+`src-tauri/src/whisper_align.rs` transcribes the recording with whisper.cpp's
+`whisper-cli`, after `ffmpeg` cuts it into spans, and `tokenAligner.ts` lines the
+words up with the book's text. The model is downloaded on first use. The work
+goes on in the background, resumes when the book is opened again, and its
+transcripts travel with Book Data, so a phone gets what a computer made. Until a
+chapter is synced, it plays without a highlight. A streamed recording can't be
+transcribed.
+
+`whisper-cli` is looked up next to the app's executable, then on `PATH`. To
+bundle it, build it from <https://github.com/ggml-org/whisper.cpp> with
+`cmake -B build -DBUILD_SHARED_LIBS=OFF && cmake --build build -j --config
+Release --target whisper-cli`, copy it to
+`src-tauri/binaries/whisper-cli-<target triple>`, and build with
+`--config src-tauri/tauri.whisper.conf.json` (`pnpm build-linux-rpm` does).
 
 When one audio chapter is reused for consecutive ebook chapters, Readest treats
 them as one continuous run. Chapters in the same spine document share one text
@@ -156,12 +175,11 @@ Two behaviours worth knowing:
   sentences.** Clips that time words or phrases are joined into the sentence
   they make up, the one a synthesized voice would read (#8589). A clip that
   holds a sentence or more is left as the publisher cut it.
-- **Paired audiobooks do not highlight text.** A separate audiobook has no
-  sentence or word timings, so highlighting a whole mapped chapter would be
-  misleading. The exception is an audio-stripped EPUB whose SMIL times the
-  paired recording (see below). Readest instead maps the current page proportionally into that
-  chapter's audio span when narration starts and offers a return-to-narration
-  action if the reader moves elsewhere while audio continues.
+- **Paired audiobooks highlight once their text is synced.** Before that a
+  mapped chapter has no sentence timings, so nothing is highlighted: the current
+  page maps proportionally into the chapter's audio when narration starts, and a
+  return-to-narration action shows if the reader moves elsewhere while audio
+  continues.
 - **Paired audiobooks move by audio.** With no sentences to step by, the
   transport takes an audio player's vocabulary: the small step is the
   audiobook player's skip (30 seconds forward, 15 back), the large step moves

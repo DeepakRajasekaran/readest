@@ -42,7 +42,17 @@ const canDecode = (tracks: ABSTrack[]): boolean => {
 // On desktop and the web, several local files play in the web view, which on
 // most Linux builds has no AAC; the native player still plays them there
 // chapter by chapter. An M4A or M4B is taken to hold AAC.
+// On Linux Tauri, the Rust symphonia+cpal+soundtouch backend decodes AAC-LC,
+// ALAC, Opus, FLAC, and WAV locally even when CEF's canPlayType returns "".
+const LINUX_NATIVE_AUDIO_EXTS = /\.(m4a|m4b|mp4|aac|flac|wav|opus|ogg|oga|mp3)$/i;
+const isLinuxTauri = (): boolean =>
+  typeof window !== 'undefined' &&
+  '__TAURI_INTERNALS__' in window &&
+  /Linux/i.test(navigator.platform || navigator.userAgent) &&
+  !/Android/i.test(navigator.userAgent);
+
 const webViewPlays = (path: string): boolean => {
+  if (isLinuxTauri() && LINUX_NATIVE_AUDIO_EXTS.test(path)) return true;
   const type = audioType(path);
   const codecs = type === 'audio/mp4' ? '; codecs="mp4a.40.2"' : '';
   return new Audio().canPlayType(`${type}${codecs}`) !== '';
@@ -140,7 +150,12 @@ const loadPairedRecording = async (
   const streamProblem = source && (await findStreamProblem(appService, source, askServer));
   if (streamProblem) return streamProblem;
   const localTracks = !source && files.length > 1;
-  if (localTracks && !files.every((file) => webViewPlays(file.path))) return 'codec';
+  // On Linux Tauri, the native Rust symphonia decoder handles AAC/ALAC/Opus/FLAC/WAV
+  // even when Chromium's canPlayType rejects AAC.
+  const isLinuxNative = appService.appPlatform === 'tauri' && appService.isLinuxApp;
+  if (localTracks && !isLinuxNative && !files.every((file) => webViewPlays(file.path))) {
+    return 'codec';
+  }
   const fileStarts = new Map<string, number>();
   let duration = 0;
   for (const file of files) {

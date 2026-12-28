@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, configure, fireEvent, render, screen } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  configure,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import ReadingHeatmap from '@/components/stats/ReadingHeatmap';
 import ReadingStatsDialog, {
   setReadingStatsDialogVisible,
@@ -395,7 +403,7 @@ describe('ReadingStatsDialog', () => {
       getReadingTotals: async () => ({ seconds: 0, books: pulled ? 40 : 3, pages: 0 }),
     });
     await openDialog();
-    expect(sync.pullStats).toHaveBeenCalled();
+    await waitFor(() => expect(sync.pullStats).toHaveBeenCalled());
     expect(await screen.findByText('40')).toBeTruthy();
     sync.user = null;
   });

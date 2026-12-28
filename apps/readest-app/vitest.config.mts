@@ -71,6 +71,12 @@ export default defineConfig({
       },
     },
     setupFiles: ['./vitest.setup.ts'],
+    // The suite covers a build with an account server; tests of one without it
+    // mock '@/utils/accountServer'.
+    env: {
+      NEXT_PUBLIC_SUPABASE_URL: 'http://127.0.0.1:1',
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: 'test-anon-key',
+    },
     exclude: [
       '**/node_modules/**',
       '**/dist/**',

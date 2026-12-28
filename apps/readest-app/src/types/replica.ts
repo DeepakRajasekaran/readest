@@ -57,3 +57,6 @@ export const isCipherEnvelope = (v: unknown): v is CipherEnvelope =>
   typeof (v as CipherEnvelope).s === 'string' &&
   typeof (v as CipherEnvelope).alg === 'string' &&
   typeof (v as CipherEnvelope).h === 'string';
+
+/** Who rows belong to without a Readest account: they sync through the user's own cloud. */
+export const OWN_CLOUD_USER_ID = 'own-cloud';

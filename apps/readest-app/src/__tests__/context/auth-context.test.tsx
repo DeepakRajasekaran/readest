@@ -3,6 +3,7 @@ import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, cleanup, act } from '@testing-library/react';
 
 vi.mock('@/utils/supabase', () => ({
+  isSupabaseConfigured: true,
   supabase: {
     auth: {
       onAuthStateChange: vi.fn(() => ({

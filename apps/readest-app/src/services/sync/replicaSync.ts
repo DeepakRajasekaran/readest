@@ -4,8 +4,9 @@ import { LocalStorageHlcStore, type HlcSnapshotStore } from '@/libs/hlcStore';
 import { ReplicaSyncClient } from '@/libs/replicaSyncClient';
 import { eventDispatcher, markSettled, onSettled } from '@/utils/event';
 import i18n from '@/i18n/i18n';
+import { createOwnCloudReplicaClient } from './ownCloud/replicaClient';
 import { isStaleRow, ReplicaSyncManager, type CursorStore } from './replicaSyncManager';
-import type { ReplicaRow } from '@/types/replica';
+import { OWN_CLOUD_USER_ID, type ReplicaRow } from '@/types/replica';
 
 const REPLICA_SYNC_READY_EVENT = 'replica-sync-ready';
 
@@ -42,6 +43,21 @@ export interface ReplicaSyncContext {
   hlc: HlcGenerator;
   deviceId: string;
 }
+
+/** Readest Cloud when signed in, else the user's own cloud. */
+const createClient = (): NonNullable<ReplicaSyncInitOpts['client']> => {
+  const readest = new ReplicaSyncClient();
+  const ownCloud = createOwnCloudReplicaClient();
+  const pick = async () => {
+    const { getUserID } = await import('@/utils/access');
+    return (await getUserID()) ? readest : ownCloud;
+  };
+  return {
+    push: async (rows) => (await pick()).push(rows),
+    pull: async (kind, since) => (await pick()).pull(kind, since),
+    pullBatch: async (cursors) => (await pick()).pullBatch(cursors),
+  };
+};
 
 let instance: ReplicaSyncContext | null = null;
 
@@ -89,7 +105,7 @@ export const initReplicaSync = (opts: ReplicaSyncInitOpts): ReplicaSyncContext =
     : new HlcGenerator(opts.deviceId);
   const hlc = wrapHlcWithPersistence(baseHlc, hlcStore);
 
-  const client = opts.client ?? new ReplicaSyncClient();
+  const client = opts.client ?? createClient();
 
   const manager = new ReplicaSyncManager({
     hlc,
@@ -98,10 +114,14 @@ export const initReplicaSync = (opts: ReplicaSyncInitOpts): ReplicaSyncContext =
     prepareRow: async (queued) => {
       let row = queued;
       if (row.kind === 'bookshelf') {
-        const { getUserID } = await import('@/utils/access');
+        const { getSyncOwner } = await import('./ownCloud/owner');
         const { isSyncCategoryEnabled } = await import('./syncCategories');
-        if (!isSyncCategoryEnabled('bookshelf') || row.user_id !== (await getUserID())) return null;
-      } else {
+        if (!isSyncCategoryEnabled('bookshelf') || row.user_id !== (await getSyncOwner()))
+          return null;
+      }
+      // No server compares its stamps with a clock.
+      if (row.user_id === OWN_CLOUD_USER_ID) return row;
+      if (row.kind !== 'bookshelf') {
         if (!isStaleRow(row)) return row;
         try {
           row = await settleAgainstServer(row, client);

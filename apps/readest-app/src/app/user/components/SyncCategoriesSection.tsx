@@ -18,6 +18,7 @@ import {
   isSyncCategoryLocked,
   type SyncCategory,
 } from '@/services/sync/syncCategories';
+import { isSupabaseConfigured } from '@/utils/accountServer';
 import type { UserPlan } from '@/types/quota';
 import type { SystemSettings } from '@/types/settings';
 
@@ -133,7 +134,6 @@ export function SyncCategoriesSection({
     paused,
   } = resolveCloudSyncGate(settings, userPlan, customizationPurchased);
   const activeBackends = paused ? [] : backends;
-  const cloudProviderName = cloudProvidersDisplayName(backends);
   // With Readest Cloud the only provider syncing, the section subtitle
   // already names it, so per-row badges would only repeat it.
   const showProviderBadges = activeBackends.length > 0;
@@ -188,15 +188,8 @@ export function SyncCategoriesSection({
   };
 
   const providers = getCloudSyncProviders(settings);
-  const librarySubtitle = paused
-    ? readestEnabled
-      ? _('Synced to Readest Cloud; paused on {{provider}} — upgrade to resume', {
-          provider: cloudProviderName,
-        })
-      : _('Paused on {{provider}} — upgrade or enable Readest Cloud to resume', {
-          provider: cloudProviderName,
-        })
-    : providers.length > 0
+  const librarySubtitle =
+    providers.length > 0
       ? _('Synced to {{provider}}', { provider: cloudProvidersDisplayName(providers) })
       : _('Not syncing — enable a cloud sync provider in Settings → Integrations');
 
@@ -310,9 +303,13 @@ export function SyncCategoriesSection({
         <div className='flex flex-col gap-0.5'>
           <h4 className='text-base-content text-sm font-semibold'>{_('Account & Preferences')}</h4>
           <p className='text-base-content/60 text-xs'>
-            {_(
-              'Always synced via Readest Cloud while signed in; turning a category off keeps it on this device',
-            )}
+            {isSupabaseConfigured
+              ? _(
+                  'Always synced via Readest Cloud while signed in; turning a category off keeps it on this device',
+                )
+              : _(
+                  'Synced to your own cloud once one is connected; turning a category off keeps it on this device',
+                )}
           </p>
         </div>
         <ul className='bg-base-100 border-base-300 divide-base-200 eink-bordered divide-y rounded-lg border'>

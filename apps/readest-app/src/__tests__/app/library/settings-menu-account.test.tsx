@@ -130,10 +130,8 @@ it('opens each Account menu entry on the account page', () => {
     screen.getAllByText(/^(Account|Sign Out|Sync Settings)$/).map((el) => el.textContent),
   ).toEqual(['Account', 'Sign Out', 'Sync Settings']);
 
-  // The Storage and Translation quota rows open the account page.
-  fireEvent.click(screen.getByText('Storage,Translation'));
-  expect(mocks.navigateToProfile).toHaveBeenLastCalledWith(mocks.router);
-  mocks.navigateToProfile.mockClear();
+  // Nothing is metered.
+  expect(screen.queryByText(/Storage|Translation/)).toBeNull();
 
   fireEvent.click(screen.getByText('Account'));
   expect(mocks.navigateToProfile).toHaveBeenLastCalledWith(mocks.router);
@@ -143,14 +141,6 @@ it('opens each Account menu entry on the account page', () => {
 
   fireEvent.click(screen.getByText('Sign Out'));
   expect(mocks.handleLogout).toHaveBeenCalledTimes(1);
-});
-
-it("adds this week's AI credits after Storage and Translation, opening the account page", () => {
-  mocks.aiCredits = { name: 'AI Credits', tooltip: '', used: 3.3, total: 10, unit: '' };
-  render(<SettingsMenu onPullLibrary={vi.fn()} setIsDropdownOpen={mocks.setIsDropdownOpen} />);
-
-  fireEvent.click(screen.getByText('Storage,Translation,AI Credits'));
-  expect(mocks.navigateToProfile).toHaveBeenLastCalledWith(mocks.router);
 });
 
 it('drops Data Sync from Advanced Settings, now Sync Settings under Account', () => {

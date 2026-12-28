@@ -15,6 +15,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useMetadataEdit } from './useMetadataEdit';
 import { DeleteAction } from '@/types/system';
 import { eventDispatcher } from '@/utils/event';
+import { isSupabaseConfigured } from '@/utils/accountServer';
 import { navigateToLogin } from '@/utils/nav';
 import { isAbsOfflineCapable } from '@/utils/audiobook';
 import { isWebAppPlatform } from '@/services/environment';
@@ -426,7 +427,7 @@ const BookDetailModal: React.FC<BookDetailModalProps> = ({
           onPreview={onPreview ? () => onPreview(displayBook) : undefined}
           onDownload={handleBookDownload ? handleRedownload : undefined}
           onUpload={handleBookUpload ? handleReupload : undefined}
-          onShare={handleShare}
+          onShare={isSupabaseConfigured ? handleShare : undefined}
           onExport={handleBookExport}
           onDownloadOffline={
             handleBookOfflineDownload && isAbsOfflineCapable(book)

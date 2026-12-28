@@ -533,6 +533,45 @@ export class FileSyncEngine {
   }
 
   /**
+   * Conflict-safe Full Sync index write: checks whether a concurrent peer
+   * changed `library.json` right around our write and merges any unseen rows
+   * before re-writing (bounded retries).
+   */
+  async pushLibraryIndexSafe(index: RemoteLibraryIndex, maxRetries = 2): Promise<void> {
+    const path = buildLibraryPath(this.provider.rootPath);
+    let candidate = index;
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      const before = await this.provider.head(path).catch(() => null);
+      await this.pushLibraryIndex(candidate);
+      if (attempt === maxRetries) return;
+      const after = await this.pullLibraryIndex().catch(() => null);
+      if (!after || after.updatedAt === candidate.updatedAt) return;
+      if (before?.etag && after.updatedAt <= candidate.updatedAt) return;
+      const byHash = new Map(candidate.books.map((b) => [b.hash, b]));
+      let changed = false;
+      for (const rb of after.books) {
+        if (!byHash.has(rb.hash)) {
+          byHash.set(rb.hash, rb);
+          changed = true;
+        }
+      }
+      if (!changed) return;
+      const uploaded = new Set([
+        ...(candidate.uploadedHashes ?? []),
+        ...(after.uploadedHashes ?? []),
+      ]);
+      const empty = new Set([...(candidate.emptyDirs ?? []), ...(after.emptyDirs ?? [])]);
+      candidate = {
+        ...candidate,
+        books: Array.from(byHash.values()).map(stripDeviceLocalFields),
+        uploadedHashes: [...uploaded],
+        emptyDirs: [...empty],
+        updatedAt: Date.now(),
+      };
+    }
+  }
+
+  /**
    * Sync every book in `books` against the remote in sequence (predictable
    * progress bar; no parallel PUTs that upset shared servers). Per book:
    * pull index → reconcile metadata (LWW) → add remote-only cloud-shelf rows
@@ -1456,7 +1495,11 @@ export class FileSyncEngine {
             uploadedHashes: merged.uploadedHashes,
             emptyDirs: merged.emptyDirs,
           };
-          await this.pushLibraryIndex(newIndex);
+          if (fullSync) {
+            await this.pushLibraryIndexSafe(newIndex);
+          } else {
+            await this.pushLibraryIndex(newIndex);
+          }
           // Our own push changed the remote etag; drop the cached snapshot so
           // the next run re-pulls (and re-discovers) once, then goes quiet.
           remoteIndexCache.delete(this.provider);

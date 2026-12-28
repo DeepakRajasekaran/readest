@@ -21,8 +21,16 @@ import { buildOneDriveProvider } from '@/services/sync/providers/onedrive/buildO
 import { buildICloudProvider } from '@/services/sync/providers/icloud/buildICloudProvider';
 import { buildDropboxProvider } from '@/services/sync/providers/dropbox/buildDropboxProvider';
 import { createS3Provider } from '@/services/sync/providers/s3/S3Provider';
+import { createLocalFolderProvider } from '@/services/sync/providers/local/LocalFolderProvider';
 
-export type FileSyncBackendKind = 'webdav' | 'gdrive' | 's3' | 'onedrive' | 'icloud' | 'dropbox';
+export type FileSyncBackendKind =
+  | 'webdav'
+  | 'gdrive'
+  | 's3'
+  | 'onedrive'
+  | 'icloud'
+  | 'dropbox'
+  | 'local';
 
 /** Minimal settings the registry reads to pick + build backends. */
 export interface FileSyncBackendsSettings {
@@ -32,6 +40,7 @@ export interface FileSyncBackendsSettings {
   onedrive?: { enabled?: boolean };
   icloud?: { enabled?: boolean };
   dropbox?: { enabled?: boolean };
+  localFolder?: { enabled?: boolean; folderPath?: string };
 }
 
 /**
@@ -71,6 +80,8 @@ const providerCacheKey = (
   if (kind === 'onedrive') return 'onedrive';
   if (kind === 'icloud') return 'icloud';
   if (kind === 'dropbox') return 'dropbox';
+  if (kind === 'local')
+    return `local:${settings.localFolder?.enabled}:${settings.localFolder?.folderPath}`;
   return 'gdrive';
 };
 
@@ -138,7 +149,11 @@ const getFileSyncProvider = async (
             ? await buildICloudProvider()
             : kind === 'dropbox'
               ? await buildDropboxProvider()
-              : await buildGoogleDriveProvider();
+              : kind === 'local'
+                ? settings.localFolder?.folderPath
+                  ? createLocalFolderProvider(settings.localFolder.folderPath)
+                  : null
+                : await buildGoogleDriveProvider();
   if (!provider) return null;
   const entry = { key, provider, logged: withTransferLog(provider, kind) };
   providerCache.set(kind, entry);

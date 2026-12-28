@@ -47,6 +47,8 @@ impl Player {
                 pending: Vec::new(),
                 pending_offset: 0,
                 session: 0,
+                playlist_index: 0,
+                queued: Vec::new(),
                 rate: 1.,
                 playing: false,
                 finished: false,
@@ -66,18 +68,22 @@ impl Player {
         app: &AppHandle<R>,
         request: PlayoutControlRequest,
     ) -> crate::Result<PendingReply> {
-        if request.action == "load" {
-            let path = PathBuf::from(request.path.as_deref().unwrap_or(""));
-            if !path.is_absolute()
-                || path.to_string_lossy().contains('\0')
-                || path
-                    .components()
-                    .any(|c| matches!(c, std::path::Component::ParentDir))
-                || !app.asset_protocol_scope().is_allowed(&path)
-            {
-                return Err(crate::Error::NativeTTSError(
-                    "Narration path not allowed".into(),
-                ));
+        if matches!(request.action.as_str(), "load" | "queue" | "set-next") {
+            let raw_path = request.path.as_deref().unwrap_or("");
+            // Empty path on `set-next` withdraws any queued next item.
+            if !(request.action == "set-next" && raw_path.is_empty()) {
+                let path = PathBuf::from(raw_path);
+                if !path.is_absolute()
+                    || path.to_string_lossy().contains('\0')
+                    || path
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                    || !app.asset_protocol_scope().is_allowed(&path)
+                {
+                    return Err(crate::Error::NativeTTSError(
+                        "Narration path not allowed".into(),
+                    ));
+                }
             }
         }
         let (reply, result) = mpsc::sync_channel(1);
@@ -115,12 +121,21 @@ impl Drop for Player {
         self.cancel.lock().unwrap().store(true, Ordering::Relaxed);
     }
 }
+struct QueuedTrack {
+    path: PathBuf,
+    start: Option<u64>,
+    end: Option<u64>,
+    entry: Option<String>,
+}
+
 struct Worker {
     decoder: Option<AudioDecoder>,
     output: Option<Output>,
     pending: Vec<f32>,
     pending_offset: usize,
     session: i32,
+    playlist_index: i32,
+    queued: Vec<QueuedTrack>,
     rate: f64,
     playing: bool,
     finished: bool,
@@ -132,7 +147,7 @@ impl Worker {
         now_playing::emit(
             &self.listeners,
             "playout_events",
-            serde_json::json!({"type": kind, "session": self.session, "index": 0, "message": message}),
+            serde_json::json!({"type": kind, "session": self.session, "index": self.playlist_index, "message": message}),
         );
     }
     fn run(mut self, receiver: mpsc::Receiver<Command>) {
@@ -176,6 +191,8 @@ impl Worker {
         self.decoder = None;
         self.pending.clear();
         self.pending_offset = 0;
+        self.playlist_index = 0;
+        self.queued.clear();
         self.playing = false;
         self.finished = false;
     }
@@ -193,11 +210,33 @@ impl Worker {
                 self.session = self.session.wrapping_add(1);
             }
             "abort" => self.clear(),
+            "queue" => {
+                let path = PathBuf::from(request.path.ok_or("Missing narration path")?);
+                self.queued.push(QueuedTrack {
+                    path,
+                    start: request.start,
+                    end: request.end,
+                    entry: request.entry,
+                });
+            }
+            "set-next" => {
+                self.queued.clear();
+                if let Some(raw_path) = request.path.filter(|p| !p.is_empty()) {
+                    self.queued.push(QueuedTrack {
+                        path: PathBuf::from(raw_path),
+                        start: request.start,
+                        end: request.end,
+                        entry: request.entry,
+                    });
+                }
+            }
             "load" => {
                 self.output = None;
                 self.decoder = None;
                 self.pending.clear();
                 self.pending_offset = 0;
+                self.playlist_index = 0;
+                self.queued.clear();
                 self.finished = false;
                 let path = PathBuf::from(request.path.ok_or("Missing narration path")?);
                 let mut decoder = AudioDecoder::open_with_cancel(
@@ -316,9 +355,48 @@ impl Worker {
                 seconds
             } * 1000.;
             snapshot.playing = playing;
-            snapshot.index = if ended { -1 } else { 0 };
-            snapshot.ended_index = ended.then_some(0);
+            snapshot.index = if ended { -1 } else { self.playlist_index };
+            snapshot.ended_index = ended.then_some(self.playlist_index);
             if ended && self.playing {
+                if !self.queued.is_empty() {
+                    let next = self.queued.remove(0);
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    match AudioDecoder::open_with_cancel(
+                        next.path, next.start, next.end, next.entry, cancel,
+                    )
+                    .and_then(|decoder| {
+                        let output =
+                            Output::new(decoder.sample_rate(), decoder.channels(), 0., self.rate)?;
+                        Ok((decoder, output))
+                    }) {
+                        Ok((decoder, output)) => {
+                            let finished_index = self.playlist_index;
+                            self.playlist_index += 1;
+                            self.decoder = Some(decoder);
+                            output.set_playing(true);
+                            self.output = Some(output);
+                            self.pending.clear();
+                            self.pending_offset = 0;
+                            self.finished = false;
+                            snapshot.index = self.playlist_index;
+                            snapshot.position_ms = 0.;
+                            snapshot.playing = true;
+                            snapshot.ended_index = Some(finished_index);
+                            drop(snapshot);
+                            self.emit("rollover", None);
+                            return;
+                        }
+                        Err(error) => {
+                            snapshot.index = -1;
+                            snapshot.playing = false;
+                            snapshot.position_ms = 0.;
+                            drop(snapshot);
+                            self.clear();
+                            self.emit("error", Some(&undecodable(error)));
+                            return;
+                        }
+                    }
+                }
                 self.playing = false;
                 drop(snapshot);
                 self.emit("ended", None);

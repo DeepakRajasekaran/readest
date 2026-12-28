@@ -31,6 +31,7 @@
  * encrypted path's snapshot is empty / matches "" so the diff doesn't
  * include them.
  */
+import type { ReplicaRow } from '@/types/replica';
 import type { SystemSettings } from '@/types/settings';
 import type { EnvConfigType } from '@/services/environment';
 import { useSettingsStore } from '@/store/settingsStore';
@@ -281,6 +282,21 @@ export const publishSettingsIfChanged = (settings: SystemSettings): Promise<void
   const done = () => inFlightPasses.delete(pass);
   pass.then(done, done);
   return pass;
+};
+
+/**
+ * Publish the settings that `row`, what the cloud has, says nothing about. An
+ * own cloud starts empty: without this only later changes would reach the
+ * other devices.
+ */
+export const publishMissingSettings = (
+  settings: SystemSettings,
+  row: ReplicaRow | undefined,
+): Promise<void> => {
+  for (const path of SETTINGS_WHITELIST) {
+    if (!row?.fields_jsonb[path]) lastPublishedFields.delete(path);
+  }
+  return publishSettingsIfChanged(settings);
 };
 
 /**

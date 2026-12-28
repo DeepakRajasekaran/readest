@@ -69,6 +69,7 @@ mod spawn_fresh_browser;
 mod transfer_file;
 mod tts_pack;
 mod web_browser;
+mod whisper_align;
 #[cfg(desktop)]
 mod window_state;
 #[cfg(target_os = "windows")]
@@ -744,6 +745,9 @@ pub fn run() {
             browser_fetch::fetch_web_browser_resource,
             media_proxy::get_media_proxy_base,
             media_proxy::get_media_file_url,
+            whisper_align::align_audio_chapter_local,
+            whisper_align::cut_audio_span,
+            whisper_align::whisper_available,
             web_browser::set_web_browser_status,
             web_browser::extract_web_browser_archive,
             localsend::commands::localsend_start,

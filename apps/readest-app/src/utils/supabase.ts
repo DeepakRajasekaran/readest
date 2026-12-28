@@ -1,17 +1,11 @@
 import { createClient } from '@supabase/supabase-js';
-import { getRuntimeConfig } from '@/services/runtimeConfig';
+import { isSupabaseConfigured, rawSupabaseAnonKey, rawSupabaseUrl } from './accountServer';
 import { withAuthRequestTimeout } from './authRequestTimeout';
 
-const supabaseUrl =
-  getRuntimeConfig()?.supabaseUrl ||
-  process.env['SUPABASE_URL'] ||
-  process.env['NEXT_PUBLIC_SUPABASE_URL'] ||
-  atob(process.env['NEXT_PUBLIC_DEFAULT_SUPABASE_URL_BASE64']!);
-const supabaseAnonKey =
-  getRuntimeConfig()?.supabaseAnonKey ||
-  process.env['SUPABASE_ANON_KEY'] ||
-  process.env['NEXT_PUBLIC_SUPABASE_ANON_KEY'] ||
-  atob(process.env['NEXT_PUBLIC_DEFAULT_SUPABASE_KEY_BASE64']!);
+export { isSupabaseConfigured };
+
+const supabaseUrl = rawSupabaseUrl || 'http://127.0.0.1:1';
+const supabaseAnonKey = rawSupabaseAnonKey || 'local-only-disabled-anon-key';
 
 // supabase-js persists the session under a key derived from the URL's first
 // host label. Readest Cloud keeps the key from its original host so moving the
@@ -52,12 +46,25 @@ const proxyAuthFetch: typeof fetch = async (input, init) => {
   }
 };
 
+const getSafeHostname = (url: string): string => {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return '';
+  }
+};
+
 export const supabase = createClient(
   supabaseUrl,
   supabaseAnonKey,
-  READEST_CLOUD_HOSTS.includes(new URL(supabaseUrl).hostname)
+  READEST_CLOUD_HOSTS.includes(getSafeHostname(supabaseUrl))
     ? { auth: { storageKey: 'sb-readest-auth-token' }, global: { fetch: proxyAuthFetch } }
-    : { global: { fetch: authFetch } },
+    : {
+        auth: isSupabaseConfigured
+          ? undefined
+          : { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+        global: { fetch: authFetch },
+      },
 );
 
 export const createSupabaseClient = (accessToken?: string) => {

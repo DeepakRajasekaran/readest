@@ -15,8 +15,6 @@ import { setCacheManagerDialogVisible } from '@/app/library/components/CacheMana
 import { useAuth } from '@/context/AuthContext';
 import { useEnv } from '@/context/EnvContext';
 import { useThemeStore } from '@/store/themeStore';
-import { useQuotaStats } from '@/hooks/useQuotaStats';
-import { useAICredits } from '@/hooks/useAICredits';
 import { useUserActions } from '@/hooks/useUserActions';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useSettingsStore } from '@/store/settingsStore';
@@ -26,6 +24,7 @@ import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import { useTransferQueue } from '@/hooks/useTransferQueue';
 import { useTTSDownloadStore } from '@/store/ttsDownloadStore';
 import { useShallow } from 'zustand/react/shallow';
+import { isSupabaseConfigured } from '@/utils/accountServer';
 import { navigateToLogin, navigateToProfile } from '@/utils/nav';
 import { canToggleFullScreen, tauriHandleSetAlwaysOnTop, toggleFullScreen } from '@/utils/window';
 import { setAboutDialogVisible } from '@/components/AboutWindow';
@@ -41,7 +40,6 @@ import { selectDirectory } from '@/utils/bridge';
 import { nextThemeMode } from '@/utils/ambientLight';
 import UserAvatar from '@/components/UserAvatar';
 import MenuItem from '@/components/MenuItem';
-import Quota from '@/components/Quota';
 import Menu from '@/components/Menu';
 import { type AppLockDialogMode, useAppLockStore } from '@/store/appLockStore';
 
@@ -55,9 +53,6 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({ onPullLibrary, setIsDropdow
   const router = useAppRouter();
   const { envConfig, appService } = useEnv();
   const { user } = useAuth();
-  const { userProfilePlan, quotas: planQuotas } = useQuotaStats(true);
-  const aiCredits = useAICredits();
-  const quotas = aiCredits ? [...planQuotas, aiCredits] : planQuotas;
   const { handleLogout } = useUserActions();
   const { themeMode, setThemeMode } = useThemeStore();
   const { settings, setSettingsDialogOpen } = useSettingsStore();
@@ -184,11 +179,6 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({ onPullLibrary, setIsDropdow
     setIsOpenLastBooks(newValue);
   };
 
-  const handleUpgrade = () => {
-    navigateToProfile(router);
-    setIsDropdownOpen?.(false);
-  };
-
   const handleSetRootDir = () => {
     setMigrateDataDirDialogVisible(true);
     setIsDropdownOpen?.(false);
@@ -311,6 +301,31 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({ onPullLibrary, setIsDropdow
   // object with esprima, which chokes on TypeScript's `!` non-null assertion.
   const firstProviderName = syncStatus.providers[0]?.name ?? '';
 
+  const syncRow = (
+    <MenuItem
+      label={syncStatus.label}
+      Icon={syncStatus.needsSignIn || syncStatus.failed ? MdSyncProblem : MdSync}
+      labelClass='ps-2 pe-1 mx-0!'
+      iconClassName={(user && isSyncing) || syncStatus.syncing ? 'animate-reverse-spin' : ''}
+      onClick={handleSyncLibrary}
+      description={
+        fileBackendCount === 0
+          ? undefined
+          : syncStatus.providers.length > 1
+            ? // Several providers named in full would overrun the row; show a
+              // count. `count` (not a plain var) so i18next applies each
+              // locale's plural rule — the common case is exactly 2, where
+              // Slavic/Arabic paucal forms differ from the generic plural.
+              _('Library sync via {{count}} providers', {
+                count: syncStatus.providers.length,
+              })
+            : _('Library sync via {{provider}}', {
+                provider: firstProviderName,
+              })
+      }
+    />
+  );
+
   return (
     <Menu
       className={clsx(
@@ -337,48 +352,20 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({ onPullLibrary, setIsDropdow
           }
         >
           <ul className='ms-0 flex flex-col ps-0 before:hidden'>
-            <MenuItem
-              label={syncStatus.label}
-              Icon={syncStatus.needsSignIn || syncStatus.failed ? MdSyncProblem : MdSync}
-              labelClass='ps-2 pe-1 mx-0!'
-              iconClassName={
-                (user && isSyncing) || syncStatus.syncing ? 'animate-reverse-spin' : ''
-              }
-              onClick={handleSyncLibrary}
-              description={
-                fileBackendCount === 0
-                  ? undefined
-                  : syncStatus.providers.length > 1
-                    ? // Several providers named in full would overrun the row; show a
-                      // count. `count` (not a plain var) so i18next applies each
-                      // locale's plural rule — the common case is exactly 2, where
-                      // Slavic/Arabic paucal forms differ from the generic plural.
-                      _('Library sync via {{count}} providers', {
-                        count: syncStatus.providers.length,
-                      })
-                    : _('Library sync via {{provider}}', {
-                        provider: firstProviderName,
-                      })
-              }
-            />
-            {quotas.length > 0 && (
-              <button
-                onClick={handleUserProfile}
-                className='hover:bg-base-300 w-full rounded-md'
-                style={{
-                  paddingInlineStart: `${iconSize}px`,
-                }}
-              >
-                <Quota quotas={quotas} labelClassName='h-10 ps-3 pe-2' />
-              </button>
-            )}
+            {syncRow}
             <MenuItem label={_('Account')} onClick={handleUserProfile} />
             <MenuItem label={_('Sign Out')} onClick={onLogout} />
             <MenuItem label={_('Sync Settings')} onClick={handleSyncSettings} />
           </ul>
         </MenuItem>
       ) : (
-        <MenuItem label={_('Sign In')} Icon={PiUserCircle} onClick={handleUserLogin}></MenuItem>
+        <>
+          {fileBackendCount > 0 && syncRow}
+          <MenuItem label={_('Sync Settings')} Icon={MdSync} onClick={handleSyncSettings} />
+          {isSupabaseConfigured && (
+            <MenuItem label={_('Sign In')} Icon={PiUserCircle} onClick={handleUserLogin} />
+          )}
+        </>
       )}
 
       <MenuItem
@@ -507,9 +494,6 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({ onPullLibrary, setIsDropdow
         </ul>
       </MenuItem>
       <hr aria-hidden='true' className='border-base-200 my-1' />
-      {user && userProfilePlan === 'free' && (
-        <MenuItem label={_('Upgrade to Readest Premium')} onClick={handleUpgrade} />
-      )}
       {isWebAppPlatform() && <MenuItem label={_('Download Readest')} onClick={downloadReadest} />}
       <MenuItem label={_('About Readest')} onClick={showAboutReadest} />
     </Menu>

@@ -618,6 +618,50 @@ describe('narration selection', () => {
     expect(detail.range?.toString()).toContain('Chapter 1Text.');
   });
 
+  test('goes on sentence by sentence once the text of the chapter playing is timed', async () => {
+    const view = makePairedView();
+    const audioHref = PAIRED_AUDIOBOOK.files[0]!.path;
+    const segments = [
+      { text: 'Chapter 1', audioHref, clipBegin: 0, clipEnd: 12 },
+      { text: 'Text.', audioHref, clipBegin: 12, clipEnd: 30 },
+    ];
+    const appService = {
+      openFile: vi.fn(async () => new File(['audio'], 'chapter.mp3')),
+      resolveFilePath: vi.fn(async () => '/books/chapter.mp3'),
+      readFile: vi.fn(async () => JSON.stringify({ schemaVersion: 1, segments })),
+    } as unknown as AppService;
+    const controller = new TTSController(appService, view);
+    controller.pairedAudiobook = PAIRED_AUDIOBOOK;
+    await controller.init();
+    await controller.initViewTTS(0);
+    await controller.ensureTimeline();
+    controller.dispatchSpeakMark({ offset: 0, name: '0', text: 'Chapter 1', language: 'en' });
+    controller.state = 'paused';
+    expect(controller.supportsPassageHighlight).toBe(false);
+    vi.spyOn(controller.ttsMediaOverlayClient, 'getChunkPosition').mockReturnValue(20);
+
+    const marks: string[] = [];
+    controller.addEventListener('tts-speak-mark', (e) =>
+      marks.push((e as CustomEvent<{ text: string }>).detail.text),
+    );
+    await controller.updatePairedAudiobook({
+      ...PAIRED_AUDIOBOOK,
+      alignments: {
+        'chapter.xhtml': {
+          sectionKey: 'chapter.xhtml',
+          path: 'hash/audiobook/alignments/chapter.json',
+          source: 'whisper-local',
+          confidence: 1,
+          updatedAt: 1,
+          spans: [{ audioHref, begin: 0, end: 30 }],
+        },
+      },
+    });
+
+    expect(controller.supportsPassageHighlight).toBe(true);
+    expect(marks.at(-1)).toBe('Text.');
+  });
+
   test('keeps paired-audiobook scrubber preview and seek aligned with the audio offset', async () => {
     const view = makePairedView();
     const appService = {

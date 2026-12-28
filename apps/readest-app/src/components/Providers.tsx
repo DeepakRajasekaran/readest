@@ -10,7 +10,7 @@ import { AppShellVisibleContext } from '@/context/AppShellContext';
 import { useEnv } from '@/context/EnvContext';
 import WindowResizeHandles from '@/components/WindowResizeHandles';
 import WindowOutline from '@/components/WindowOutline';
-import { CSPostHogProvider, initPostHog } from '@/context/PHContext';
+import { CSPostHogProvider, initPostHog, isTelemetryConfigured } from '@/context/PHContext';
 import { SyncProvider } from '@/context/SyncContext';
 import { initSystemThemeListener, loadDataTheme } from '@/store/themeStore';
 import { useSettingsStore } from '@/store/settingsStore';
@@ -75,6 +75,10 @@ const finalizeTelemetryDecision = ({
   isNewUser: boolean;
   onShowPrompt: () => void;
 }) => {
+  if (!isTelemetryConfigured) {
+    optOutTelemetry();
+    return;
+  }
   const existing = getTelemetryDecision();
   if (existing === 'pending') {
     onShowPrompt();

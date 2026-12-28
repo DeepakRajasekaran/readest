@@ -76,7 +76,8 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-describe('Fallback Fonts', () => {
+// Renders the whole panel and opens its menus: over 5 s on a busy laptop.
+describe('Fallback Fonts', { timeout: 30_000 }, () => {
   it('adds fonts to the end of the list, each once', async () => {
     renderPanel();
     expect(rows()).toEqual([]);

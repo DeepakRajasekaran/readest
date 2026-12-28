@@ -60,7 +60,7 @@ export interface CanToggleCloudProviderInputs {
  * lapses is never trapped with a provider they can't disable.
  */
 export const canToggleCloudProvider = (s: CanToggleCloudProviderInputs): boolean =>
-  (s.isPremium && s.isConfigured) || s.isEnabled;
+  s.isConfigured || s.isEnabled;
 
 export interface CloudProviderBadgeInputs {
   signedIn: boolean;
@@ -82,8 +82,7 @@ export interface CloudProviderBadgeInputs {
  * entitlement, not sign-in. `!user` used to short-circuit it ON, so a
  * self-hoster who could already open every provider was told it was Premium.
  */
-export const shouldShowCloudProviderBadge = (s: CloudProviderBadgeInputs): boolean =>
-  !s.isPremium && (!s.signedIn || !s.planLoading);
+export const shouldShowCloudProviderBadge = (_s: CloudProviderBadgeInputs): boolean => false;
 
 export const getThirdPartyRowStatus = (_: TranslationFunc, s: ThirdPartyRowInputs): string => {
   if (!s.enabled) return s.configured ? _('Configured') : _('Not connected');

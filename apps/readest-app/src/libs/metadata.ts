@@ -1,5 +1,7 @@
+import { MetadataService } from '@/services/metadata/service';
 import { MetadataResult, SearchRequest } from '@/services/metadata/types';
 import { getAPIBaseUrl } from '@/services/environment';
+import { isSupabaseConfigured } from '@/utils/accountServer';
 import { fetchWithAuth } from '@/utils/fetch';
 
 interface ApiResponse<T> {
@@ -13,6 +15,9 @@ interface ApiResponse<T> {
 const API_ENDPOINT = getAPIBaseUrl() + '/metadata/search';
 
 export const searchMetadata = async (request: SearchRequest): Promise<MetadataResult[]> => {
+  // The server is there for accounts; Open Library answers anyone.
+  if (!isSupabaseConfigured) return new MetadataService().search(request);
+
   const response = await fetchWithAuth(API_ENDPOINT, {
     method: 'POST',
     headers: {

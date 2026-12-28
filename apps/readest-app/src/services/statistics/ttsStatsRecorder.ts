@@ -17,7 +17,7 @@
 
 import * as foliateProgress from 'foliate-js/progress.js';
 import env from '@/services/environment';
-import { SyncClient } from '@/libs/sync';
+import { getStatsClient } from '@/services/sync/ownCloud/stats';
 import { isSyncCategoryEnabled } from '@/services/sync/syncCategories';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { getBookProgress } from '@/store/readerProgressStore';
@@ -379,9 +379,10 @@ export class TtsStatsRecorder {
     if (!db || !isSyncCategoryEnabled('stats')) return;
     // No AuthContext headless, so the session token stands in for `user`.
     const token = await getAccessToken().catch(() => null);
-    if (!token) return;
+    const client = getStatsClient(!!token);
+    if (!client) return;
     try {
-      await pushStats(db, new SyncClient());
+      await pushStats(db, client);
     } catch (err) {
       console.warn('[stats] failed to push TTS listening events:', err);
     }

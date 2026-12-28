@@ -207,3 +207,54 @@ describe('paired audiobook narration sections', () => {
     });
   });
 });
+
+describe('a chapter read across several files', () => {
+  const across: PairedAudiobook = {
+    ...association,
+    files: ['a', 'b', 'c'].map((id) => ({
+      id,
+      name: `${id}.mp3`,
+      path: `${id}.mp3`,
+      duration: 50,
+    })),
+    chapters: ['a', 'b', 'c'].map((id) => ({
+      id: `${id}:0`,
+      fileId: id,
+      label: id,
+      start: 0,
+      end: 50,
+    })),
+    mappings: [
+      { ebookChapterId: 'front.xhtml', audioChapterId: 'a:0', lastAudioChapterId: 'b:0' },
+      { ebookChapterId: 'last.xhtml', audioChapterId: 'c:0' },
+    ],
+  };
+
+  it('plays the files one after another, each over its part of the text', () => {
+    const doc = makeDoc('<p>12345</p><p>67890</p>');
+    const section = loadPairedAudiobookSection(book, across, 0, doc, 'en');
+    expect(
+      section?.pars.map(({ audioHref, clipBegin, clipEnd, range }) => [
+        audioHref,
+        clipBegin,
+        clipEnd,
+        range.toString(),
+      ]),
+    ).toEqual([
+      ['a.mp3', 0, 50, '12345'],
+      ['b.mp3', 0, 50, '67890'],
+    ]);
+  });
+
+  it('lists every file as a chapter of the section that plays it', () => {
+    expect(
+      narratedAudioChapters(book, across)
+        .map(({ audioHref, sectionIndex }) => [audioHref, sectionIndex])
+        .sort(),
+    ).toEqual([
+      ['a.mp3', 0],
+      ['b.mp3', 0],
+      ['c.mp3', 2],
+    ]);
+  });
+});

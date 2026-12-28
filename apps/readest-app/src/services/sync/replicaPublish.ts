@@ -1,5 +1,5 @@
 import { setField, removeReplica, hlcMax } from '@/libs/crdt';
-import { getUserID } from '@/utils/access';
+import { getSyncOwner } from './ownCloud/owner';
 import { getReplicaAdapter } from './replicaRegistry';
 import { getReplicaSync } from './replicaSync';
 import { encryptPackedFields } from './replicaCryptoMiddleware';
@@ -19,7 +19,7 @@ import type { FieldsObject, Hlc, ReplicaRow } from '@/types/replica';
  * No-op when:
  *   - replica sync is not initialized (e.g., user signed out)
  *   - the kind has no registered adapter
- *   - the user is not authenticated
+ *   - there is neither an account nor an own cloud to sync with
  */
 export const publishReplicaUpsert = async <T>(
   kind: string,
@@ -33,7 +33,7 @@ export const publishReplicaUpsert = async <T>(
   if (!ctx) return;
   const adapter = getReplicaAdapter<T>(kind);
   if (!adapter) return;
-  const userId = await getUserID();
+  const userId = await getSyncOwner();
   if (!userId) return;
 
   const packed = adapter.pack(record);
@@ -86,8 +86,8 @@ export const publishReplicaUpsert = async <T>(
  * field write does NOT revive this row; only an explicit
  * reincarnation token does.
  *
- * No-op when replica sync isn't initialized or the user isn't
- * authenticated.
+ * No-op when replica sync isn't initialized or there is
+ * nothing to sync with.
  */
 export const publishReplicaDelete = async (kind: string, contentId: string): Promise<void> => {
   if (!isSyncCategoryEnabled(kind)) return;
@@ -95,7 +95,7 @@ export const publishReplicaDelete = async (kind: string, contentId: string): Pro
   if (!ctx) return;
   const adapter = getReplicaAdapter(kind);
   if (!adapter) return;
-  const userId = await getUserID();
+  const userId = await getSyncOwner();
   if (!userId) return;
 
   const tombstoneHlc = ctx.hlc.next();
@@ -121,7 +121,7 @@ export const publishReplicaDelete = async (kind: string, contentId: string): Pro
  * fresh HLC so the manifest wins over any prior null value on the
  * row.
  *
- * No-ops when sync isn't initialized or the user isn't authenticated.
+ * No-ops when sync isn't initialized or there is nothing to sync with.
  */
 export const publishReplicaManifest = async (
   kind: string,
@@ -134,7 +134,7 @@ export const publishReplicaManifest = async (
   if (!ctx) return;
   const adapter = getReplicaAdapter(kind);
   if (!adapter) return;
-  const userId = await getUserID();
+  const userId = await getSyncOwner();
   if (!userId) return;
 
   const updatedAt = ctx.hlc.next();

@@ -6,7 +6,13 @@ import { playwright } from '@vitest/browser-playwright';
 import { loadEnvFile } from './vitest.env.mts';
 
 // Load .env and .env.web so browser tests have the same env as the web app.
-const env = { ...loadEnvFile('.env'), ...loadEnvFile('.env.web') };
+// The suite covers a build with an account server, as in vitest.config.mts.
+const env = {
+  ...loadEnvFile('.env'),
+  ...loadEnvFile('.env.web'),
+  NEXT_PUBLIC_SUPABASE_URL: 'http://127.0.0.1:1',
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: 'test-anon-key',
+};
 
 // Matches both wordings Chromium has used for the benign resize notice:
 // "ResizeObserver loop limit exceeded" (older) and "ResizeObserver loop

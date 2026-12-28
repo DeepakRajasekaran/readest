@@ -1078,7 +1078,10 @@ export class MediaOverlayClient implements TTSClient {
       gapControl: false,
       liveRateChange: true,
       continuousTimeline: true,
-      textHighlight: this.#source?.textHighlight !== false,
+      // A paired audiobook can have some sections' text timed and others not.
+      textHighlight: this.#section
+        ? this.#section.textTiming !== 'approximate'
+        : this.#source?.textHighlight !== false,
       // The next section's file is queued natively from its opening preload.
       ...(this.#player?.queuesNext ? { preloadsAudio: true } : {}),
       ...(this.#audio && (this.#audio === this.#player || this.#audio === this.#nativeTracks)

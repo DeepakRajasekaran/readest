@@ -1,7 +1,7 @@
 import type { SystemSettings } from '@/types/settings';
 import type { UserPlan } from '@/types/quota';
-import { isCloudSyncAllowed } from '@/utils/access';
 import type { FileSyncBackendKind } from '@/services/sync/file/providerRegistry';
+import { isSupabaseConfigured } from '@/utils/accountServer';
 
 /**
  * The cloud sync provider kind for library data (book files, book rows,
@@ -21,8 +21,8 @@ export type CloudSyncProviderKind = 'readest' | FileSyncBackendKind;
 /** Settings slice key for a third-party backend kind. */
 export const settingsKeyForBackend = (
   kind: FileSyncBackendKind,
-): 'webdav' | 'googleDrive' | 's3' | 'onedrive' | 'icloud' | 'dropbox' =>
-  kind === 'gdrive' ? 'googleDrive' : kind;
+): 'webdav' | 'googleDrive' | 's3' | 'onedrive' | 'icloud' | 'dropbox' | 'localFolder' =>
+  kind === 'gdrive' ? 'googleDrive' : kind === 'local' ? 'localFolder' : kind;
 
 /** Providers whose saved connection the Integrations page can Forget (#7799). */
 export type ForgettableConnection = 'webdav' | 's3';
@@ -67,7 +67,9 @@ export const cloudProviderDisplayName = (kind: CloudSyncProviderKind): string =>
             ? 'iCloud'
             : kind === 'dropbox'
               ? 'Dropbox'
-              : 'Readest Cloud';
+              : kind === 'local'
+                ? 'Local Folder'
+                : 'Readest Cloud';
 
 /**
  * The third-party backends the user has switched on, in a STABLE order that
@@ -83,6 +85,7 @@ export const getEnabledFileSyncBackends = (
   if (settings?.onedrive?.enabled) enabled.push('onedrive');
   if (settings?.icloud?.enabled) enabled.push('icloud');
   if (settings?.dropbox?.enabled) enabled.push('dropbox');
+  if (settings?.localFolder?.enabled && settings?.localFolder?.folderPath) enabled.push('local');
   return enabled;
 };
 
@@ -98,10 +101,10 @@ export const hasAnyThirdPartyEnabled = (settings: SystemSettings | null | undefi
  * no third-party provider was enabled), so upgrading users need no migration
  * and disconnecting the last third-party provider still falls back to Readest
  * Cloud. Once the user touches a Cloud Sync checkbox the flag is explicit and
- * wins.
+ * wins. A build without an account server never has it.
  */
 export const isReadestCloudEnabled = (settings: SystemSettings | null | undefined): boolean =>
-  settings?.readestCloud?.enabled ?? !hasAnyThirdPartyEnabled(settings);
+  isSupabaseConfigured && (settings?.readestCloud?.enabled ?? !hasAnyThirdPartyEnabled(settings));
 
 /** Every provider syncing the library on this device, Readest Cloud first. */
 export const getCloudSyncProviders = (
@@ -162,14 +165,14 @@ export interface CloudSyncGate {
 
 export const resolveCloudSyncGate = (
   settings: SystemSettings | null | undefined,
-  plan: UserPlan = cachedUserPlan,
-  customizationPurchased: boolean = cachedCustomizationPurchased,
+  _plan: UserPlan = cachedUserPlan,
+  _customizationPurchased: boolean = cachedCustomizationPurchased,
 ): CloudSyncGate => {
   const backends = getEnabledFileSyncBackends(settings);
   return {
     readest: isReadestCloudEnabled(settings),
     backends,
-    paused: backends.length > 0 && !isCloudSyncAllowed(plan, customizationPurchased),
+    paused: false,
   };
 };
 
@@ -231,6 +234,12 @@ export const applySyncBooksAutoEnable = (settings: SystemSettings): boolean => {
       case 'dropbox':
         if (settings.dropbox && !settings.dropbox.syncBooks) {
           settings.dropbox = { ...settings.dropbox, syncBooks: true };
+          changed = true;
+        }
+        break;
+      case 'local':
+        if (settings.localFolder && !settings.localFolder.syncBooks) {
+          settings.localFolder = { ...settings.localFolder, syncBooks: true };
           changed = true;
         }
         break;

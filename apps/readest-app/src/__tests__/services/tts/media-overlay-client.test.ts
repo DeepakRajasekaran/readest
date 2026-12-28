@@ -5,7 +5,7 @@ import type { AppService } from '@/types/system';
 import type { TTSController } from '@/services/tts/TTSController';
 import {
   loadMediaOverlaySection,
-  type MediaOverlaySection,
+  MediaOverlaySection,
 } from '@/services/tts/mediaOverlay/MediaOverlaySection';
 import { MediaOverlayClient } from '@/services/tts/mediaOverlay/MediaOverlayClient';
 
@@ -176,7 +176,20 @@ describe('MediaOverlayClient capabilities', () => {
       textHighlight: false,
     });
 
+    client.setSection(null);
     expect(client.getCapabilities().textHighlight).toBe(false);
+  });
+
+  test('highlights the sections of a source whose text is timed, and only those', async () => {
+    await setup();
+    client.attachSource({
+      loadBlob: async () => new Blob([new Uint8Array(8)]),
+      textHighlight: true,
+    });
+    client.setSection(new MediaOverlaySection(section.pars, 'en', 'approximate'));
+    expect(client.getCapabilities().textHighlight).toBe(false);
+    client.setSection(new MediaOverlaySection(section.pars, 'en', 'exact'));
+    expect(client.getCapabilities().textHighlight).toBe(true);
   });
 
   test('offers the narrator as its only voice', async () => {

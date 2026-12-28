@@ -90,9 +90,10 @@ import {
 import {
   adjacentAudioChapter,
   findPairedAudiobookSection,
+  getSectionKey,
   loadPairedAudiobookSection,
   narratedAudioChapters,
-  type NarratedAudioChapter,
+  narratedSectionAt,
 } from './pairedAudiobook';
 import { SKIP_BACKWARD_SEC, SKIP_FORWARD_SEC } from '@/services/playback/playbackSource';
 import { pagePlacement, showsPagesAround, spanAlongScroll } from '@/app/reader/utils/followRange';
@@ -940,10 +941,11 @@ export class TTSController extends EventTarget {
     if (this.#usesPairedAudiobook(book) && this.#pairedAudiobook && this.appService) {
       const narrator = this.#pairedAudiobook.narrator;
       const source = this.#pairedAudiobook.source;
+      const hasExactAlignments = Object.keys(this.#pairedAudiobook.alignments ?? {}).length > 0;
       if (source?.kind === 'audiobookshelf') {
         this.ttsMediaOverlayClient.attachSource({
           ...(narrator ? { narrator } : {}),
-          textHighlight: false,
+          textHighlight: hasExactAlignments,
           ...this.#absStream(source),
         });
         return;
@@ -951,14 +953,14 @@ export class TTSController extends EventTarget {
       if (source?.kind === 'bookorbit') {
         this.ttsMediaOverlayClient.attachSource({
           ...(narrator ? { narrator } : {}),
-          textHighlight: false,
+          textHighlight: hasExactAlignments,
           ...this.#bookOrbitStream(source),
         });
         return;
       }
       this.ttsMediaOverlayClient.attachSource({
         ...(narrator ? { narrator } : {}),
-        textHighlight: false,
+        textHighlight: hasExactAlignments,
         ...this.#localAudioSource(),
       });
       return;
@@ -1079,14 +1081,19 @@ export class TTSController extends EventTarget {
         },
       };
     }
+    const baseForHref = (href: string): 'Books' | 'None' => {
+      const match = this.#pairedAudiobook?.files.find((file) => file.path === href);
+      return match?.linked ? 'None' : 'Books';
+    };
     const resolveUrl = async (href: string): Promise<string | null> => {
       if (appService.appPlatform !== 'tauri' || appService.isMobileApp) return null;
-      const path = await appService.resolveFilePath(href, 'Books');
+      const path = await appService.resolveFilePath(href, baseForHref(href));
       const { getLocalMediaUrl } = await import('@/services/audiobook/mediaProxy');
       return (await getLocalMediaUrl(path, audioType(href))) ?? convertFileSrc(path);
     };
-    const loadBlob = async (href: string) => await appService.openFile(href, 'Books');
-    const resolvePath = async (href: string) => await appService.resolveFilePath(href, 'Books');
+    const loadBlob = async (href: string) => await appService.openFile(href, baseForHref(href));
+    const resolvePath = async (href: string) =>
+      await appService.resolveFilePath(href, baseForHref(href));
     return { loadBlob, resolveUrl, resolvePath };
   }
 
@@ -1097,14 +1104,27 @@ export class TTSController extends EventTarget {
     return findNarratedSection(book, from, direction);
   }
 
-  #loadNarrationSection(
+  async #loadNarrationSection(
     view: FoliateView,
     sectionIndex: number,
     doc: Document,
-  ): Promise<MediaOverlaySection | null> | MediaOverlaySection | null {
+  ): Promise<MediaOverlaySection | null> {
     const lang = this.ttsLang || view.language?.canonical || 'en';
     if (this.#usesPairedAudiobook(view.book) && this.#pairedAudiobook) {
-      return loadPairedAudiobookSection(view.book, this.#pairedAudiobook, sectionIndex, doc, lang);
+      const ref = this.#pairedAudiobook.alignments?.[getSectionKey(view.book, sectionIndex)];
+      let alignment: import('@/services/audiobook/sidecars/types').AlignmentFile | null = null;
+      if (ref && this.appService) {
+        const { loadSectionAlignment } = await import('@/services/audiobook/align/alignmentStore');
+        alignment = await loadSectionAlignment(this.appService, ref);
+      }
+      return loadPairedAudiobookSection(
+        view.book,
+        this.#pairedAudiobook,
+        sectionIndex,
+        doc,
+        lang,
+        alignment,
+      );
     }
     return loadMediaOverlaySection(
       view.book,
@@ -2257,16 +2277,17 @@ export class TTSController extends EventTarget {
     };
   }
 
-  // Timeline seconds of a recording position inside the current section, or
-  // null when no clip of the section plays it.
+  // Timeline seconds of a recording position inside the current section, or of
+  // the first clip after one that is between clips; null past the last.
   #sectionTimeAt(audioHref: string, seconds: number): number | null {
     const timeline = this.#sectionTimeline;
     const section = this.#mediaOverlaySection;
     if (!timeline || !section) return null;
     const index = section.pars.findIndex(
-      (par) => par.audioHref === audioHref && par.clipBegin <= seconds && seconds < par.clipEnd,
+      (par) => par.audioHref === audioHref && seconds < par.clipEnd,
     );
-    return index < 0 ? null : timeline.positionAt(index, seconds - section.pars[index]!.clipBegin);
+    if (index < 0) return null;
+    return timeline.positionAt(index, Math.max(0, seconds - section.pars[index]!.clipBegin));
   }
 
   // Skip to the adjacent reachable audiobook chapter (narratedAudioChapters:
@@ -2299,12 +2320,33 @@ export class TTSController extends EventTarget {
     await this.stop(isPlaying);
     if (!isPlaying) this.state = direction > 0 ? 'forward-paused' : 'backward-paused';
     if (!(await this.#initTTSForSection(target.sectionIndex))) return;
-    await this.#startSectionAt(target, isPlaying);
+    await this.#startSectionAt(target.audioHref, target.chapter.start, isPlaying);
   }
 
-  async #startSectionAt(target: NarratedAudioChapter, isPlaying: boolean): Promise<void> {
+  // The text of a paired audiobook is timed while it plays. Once the chapter
+  // playing is, go on from the same moment sentence by sentence.
+  async updatePairedAudiobook(association: PairedAudiobook): Promise<void> {
+    this.#pairedAudiobook = association;
+    const isPlaying = this.state === 'playing';
+    if (this.#narratedSection?.textTiming !== 'approximate' || this.state === 'stopped') return;
+    await this.ensureTimeline();
+    const position = this.#narrationPosition();
+    if (!position) return;
+    const { audioHref, seconds } = position;
+    // The guess the chapter was played by can have been in another one.
+    const sectionIndex = narratedSectionAt(this.view.book, association, audioHref, seconds);
+    if (sectionIndex < 0) return;
+    if (!association.alignments?.[getSectionKey(this.view.book, sectionIndex)]) return;
+    await this.stop(isPlaying);
+    if (!isPlaying) this.state = 'forward-paused';
+    this.#ttsSectionIndex = sectionIndex;
+    await this.#rebuildTextSource();
+    await this.#startSectionAt(audioHref, seconds, isPlaying);
+  }
+
+  async #startSectionAt(audioHref: string, fileSeconds: number, isPlaying: boolean): Promise<void> {
     const timeline = await this.ensureTimeline();
-    const seconds = this.#sectionTimeAt(target.audioHref, target.chapter.start);
+    const seconds = this.#sectionTimeAt(audioHref, fileSeconds);
     const located = seconds === null ? null : timeline?.sentenceAtTime(seconds);
     if (!located) {
       await this.#handleNavigationWithSSML(this.#getTts()?.start(), isPlaying);

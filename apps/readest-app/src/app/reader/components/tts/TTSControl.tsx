@@ -123,7 +123,7 @@ const TTSControl: React.FC<TTSControlProps> = ({ bookKey, gridInsets }) => {
       {shouldMountBackButton && (
         <div
           className={clsx(
-            'absolute left-1/2 top-0 z-50 -translate-x-1/2',
+            'absolute left-1/2 top-0 z-50 flex -translate-x-1/2 gap-2',
             'transition-opacity duration-300',
             isBackButtonVisible ? 'opacity-100' : 'opacity-0',
             safeAreaInsets?.top ? '' : 'py-1',
@@ -132,15 +132,24 @@ const TTSControl: React.FC<TTSControlProps> = ({ bookKey, gridInsets }) => {
             top: `${safeAreaInsets?.top || 0}px`,
           }}
         >
-          <button
-            onClick={tts.handleBackToCurrentTTSLocation}
-            className={clsx(
-              'not-eink:bg-base-300 eink-bordered whitespace-nowrap rounded-full px-4 py-2 font-sans text-sm shadow-lg',
-              safeAreaInsets?.top ? 'h-11' : 'h-9',
-            )}
-          >
-            {_('Back to Read Aloud')}
-          </button>
+          {[
+            { label: _('Back to Read Aloud'), onClick: tts.handleBackToCurrentTTSLocation },
+            {
+              label: _('Read from Here'),
+              onClick: () => eventDispatcher.dispatch('tts-speak', { bookKey }),
+            },
+          ].map(({ label, onClick }) => (
+            <button
+              key={label}
+              onClick={onClick}
+              className={clsx(
+                'not-eink:bg-base-300 eink-bordered whitespace-nowrap rounded-full px-4 py-2 font-sans text-sm shadow-lg',
+                safeAreaInsets?.top ? 'h-11' : 'h-9',
+              )}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       )}
       {/* One surface at a time: the sheet replaces the mini player while open.

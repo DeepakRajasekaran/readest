@@ -1,4 +1,6 @@
 import { getAPIBaseUrl } from '@/services/environment';
+import { isOwnCloudActive } from '@/services/sync/ownCloud/owner';
+import { createOwnCloudVocabulary } from '@/services/sync/ownCloud/vocabulary';
 import { isSyncCategoryEnabled } from '@/services/sync/syncCategories';
 import { useVocabularyStore } from '@/store/vocabularyStore';
 import { getAccessToken, getUserID } from '@/utils/access';
@@ -109,10 +111,24 @@ const readCursor = (): VocabularyCursor | null => {
   }
 };
 
+const cursorStore: Pick<VocabularySyncDeps, 'getCursor' | 'setCursor'> = {
+  getCursor: readCursor,
+  setCursor: (cursor) => {
+    try {
+      localStorage.setItem(CURSOR_KEY, JSON.stringify(cursor));
+    } catch {
+      // No storage: the next sync just re-reads from the start.
+    }
+  },
+};
+const ownCloudDeps = createOwnCloudVocabulary();
+
 const defaultDeps = async (): Promise<VocabularySyncDeps | null> => {
   const userId = await getUserID();
-  if (!userId || !(await getAccessToken())) return null;
+  if (!userId) return isOwnCloudActive() ? ownCloudDeps(cursorStore) : null;
+  if (!(await getAccessToken())) return null;
   return {
+    ...cursorStore,
     userId,
     pull: async (since, limit) => {
       const qs = new URLSearchParams({ limit: String(limit) });
@@ -129,14 +145,6 @@ const defaultDeps = async (): Promise<VocabularySyncDeps | null> => {
       });
       if (res.rejected?.length) console.warn('[vocabulary] server skipped rows', res.rejected);
       return { rows: res.rows ?? [], rejected: res.rejected ?? [] };
-    },
-    getCursor: readCursor,
-    setCursor: (cursor) => {
-      try {
-        localStorage.setItem(CURSOR_KEY, JSON.stringify(cursor));
-      } catch {
-        // No storage: the next sync just re-reads from the start.
-      }
     },
   };
 };

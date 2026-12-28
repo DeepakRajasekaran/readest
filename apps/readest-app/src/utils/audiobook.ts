@@ -33,25 +33,39 @@ export const isAbsEbook = (book: {
   metadata?: Book['metadata'];
 }): boolean => book.format === 'ABS' && book.metadata?.absMediaType === 'ebook';
 
+const PAIRABLE_FORMATS = new Set<Book['format']>([
+  'EPUB',
+  'MOBI',
+  'AZW3',
+  'FB2',
+  'TXT',
+  'MD',
+  'HTML',
+]);
+
 /**
- * True when a separate audiobook can be paired with the open book: a
- * reflowable EPUB with a table of contents. Reads the format the document
- * parsed as, since a book streamed from Audiobookshelf keeps `format: 'ABS'`
- * whatever file sits behind it.
+ * True when a separate audiobook can be paired with the open book: any
+ * reflowable book with a table of contents or at least one spine section.
  */
 export const canPairAudiobook = (
   bookData:
     | {
         book?: Pick<Book, 'format'> | null;
         docFormat?: Book['format'];
-        bookDoc?: { rendition?: { layout?: string }; toc?: unknown[] } | null;
+        bookDoc?: {
+          rendition?: { layout?: string };
+          toc?: unknown[];
+          sections?: unknown[];
+        } | null;
       }
     | null
     | undefined,
-): boolean =>
-  (bookData?.docFormat ?? bookData?.book?.format) === 'EPUB' &&
-  bookData?.bookDoc?.rendition?.layout !== 'pre-paginated' &&
-  !!bookData?.bookDoc?.toc?.length;
+): boolean => {
+  const format = bookData?.docFormat ?? bookData?.book?.format;
+  if (!format || !PAIRABLE_FORMATS.has(format)) return false;
+  if (bookData?.bookDoc?.rendition?.layout === 'pre-paginated') return false;
+  return Boolean(bookData?.bookDoc?.toc?.length || bookData?.bookDoc?.sections?.length);
+};
 
 /**
  * True when an ABS book's media can be downloaded for offline use: audiobooks

@@ -12,6 +12,7 @@ const { authFetch, app } = vi.hoisted(() => ({
 // at startup. Each test creates its client after seeding storage, so the
 // client's own startup refresh runs on that storage as it does in the app.
 vi.mock('@/utils/supabase', () => ({
+  isSupabaseConfigured: true,
   get supabase() {
     return app.client;
   },

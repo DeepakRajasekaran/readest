@@ -1,0 +1,261 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, test, vi } from 'vitest';
+import type { BookDoc } from '@/libs/document';
+import { loadSectionAlignment } from '@/services/audiobook/align/alignmentStore';
+import { syncAudiobookText, type TextSyncInput } from '@/services/audiobook/align/textSync';
+import { tracksFromSidecars } from '@/services/audiobook/sidecars/sidecarTracks';
+import {
+  findPairedAudiobookSection,
+  getPairedSectionAudioSpan,
+  loadPairedAudiobookSection,
+  narratedAudioChapters,
+  narratedSectionAt,
+} from '@/services/tts/pairedAudiobook';
+import type { AudiobookAlignmentRef, AudiobookFile, PairedAudiobook } from '@/types/book';
+
+const WORDS_PER_CHAPTER = 900;
+const SECONDS_PER_WORD = 0.5;
+const CHAPTER_SEC = WORDS_PER_CHAPTER * SECONDS_PER_WORD;
+
+// Every word is its own, so that where it is heard is known.
+const letters = (n: number) => [...String(n)].map((digit) => 'abcdefghij'[Number(digit)]).join('');
+const chapterWords = (chapter: number) =>
+  Array.from({ length: WORDS_PER_CHAPTER }, (_, i) => `w${letters(chapter)}x${letters(i)}`);
+const chapterHtml = (chapter: number) => {
+  const words = chapterWords(chapter);
+  let html = '';
+  for (let i = 0; i < words.length; i += 10) {
+    html += `<p id="s${i}">${words.slice(i, i + 10).join(' ')}.</p>`;
+  }
+  return html;
+};
+
+const CHAPTERS = [1, 2, 3, 4];
+const parse = (html: string) =>
+  new DOMParser().parseFromString(`<html><body>${html}</body></html>`, 'text/html');
+
+const createBook = (): BookDoc =>
+  ({
+    metadata: { title: 'Book', author: '' },
+    toc: [
+      { id: 0, label: 'Title Page', href: 'title.xhtml', index: 0 },
+      ...CHAPTERS.map((n) => ({ id: n, label: `Chapter ${n}`, href: `ch${n}.xhtml`, index: n })),
+    ],
+    sections: [
+      { id: 'title.xhtml', html: '<h1>The Book</h1>' },
+      ...CHAPTERS.map((n) => ({ id: `ch${n}.xhtml`, html: chapterHtml(n) })),
+    ].map(({ id, html }) => ({
+      id,
+      href: id,
+      size: html.length,
+      createDocument: async () => parse(html),
+    })),
+    splitTOCHref: (href: string) => [href.split('#')[0]!, href.split('#')[1] ?? null],
+  }) as unknown as BookDoc;
+
+const wholeBook: AudiobookFile = {
+  id: 'audio-0',
+  name: 'book.mp3',
+  path: '/audio/book.mp3',
+  linked: true,
+  duration: CHAPTER_SEC * CHAPTERS.length,
+};
+const spokenWords = CHAPTERS.flatMap(chapterWords).map((text, i) => ({
+  text,
+  start: i * SECONDS_PER_WORD,
+  end: (i + 1) * SECONDS_PER_WORD,
+}));
+
+const createPairing = (overrides: Partial<PairedAudiobook> = {}): PairedAudiobook => ({
+  version: 1,
+  files: [wholeBook],
+  chapters: [{ id: 'c0', fileId: 'audio-0', label: 'book', start: 0, end: wholeBook.duration }],
+  mappings: ['title', 'ch1', 'ch2', 'ch3', 'ch4'].map((name) => ({
+    ebookChapterId: `${name}.xhtml`,
+    audioChapterId: 'c0',
+  })),
+  createdAt: 1,
+  ...overrides,
+});
+
+const createStorage = () => {
+  const files = new Map<string, string>();
+  return {
+    files,
+    createDir: vi.fn(async () => {}),
+    writeFile: vi.fn(async (path: string, _base: string, content: string) => {
+      files.set(path, content);
+    }),
+    readFile: vi.fn(async (path: string) => {
+      const content = files.get(path);
+      if (content === undefined) throw new Error('not found');
+      return content;
+    }),
+  };
+};
+
+describe('syncAudiobookText', () => {
+  let storage: ReturnType<typeof createStorage>;
+  let refs: AudiobookAlignmentRef[];
+  const transcribe = vi.fn(async (_file: AudiobookFile, begin: number, end: number) =>
+    spokenWords.filter(({ start }) => start >= begin && start < end),
+  );
+  const run = (input: Partial<TextSyncInput> = {}) =>
+    syncAudiobookText({
+      appService: storage as never,
+      bookHash: 'hash',
+      book: createBook(),
+      audiobook: createPairing(),
+      transcriber: { transcribe, source: 'whisper-local' },
+      signal: new AbortController().signal,
+      onSynced: async (synced) => {
+        refs.push(...synced);
+      },
+      ...input,
+    });
+
+  beforeEach(() => {
+    storage = createStorage();
+    refs = [];
+    transcribe.mockClear();
+  });
+
+  test('times all chapters of a book in one file without chapters', async () => {
+    expect(await run()).toMatchObject({ sections: 4 });
+    expect(refs.map(({ sectionKey }) => sectionKey)).toEqual(CHAPTERS.map((n) => `ch${n}.xhtml`));
+    for (const [i, { spans }] of refs.entries()) {
+      expect(spans[0]!.audioHref).toBe(wholeBook.path);
+      expect(Math.abs(spans[0]!.begin - i * CHAPTER_SEC)).toBeLessThan(1);
+      expect(Math.abs(spans[0]!.end - (i + 1) * CHAPTER_SEC)).toBeLessThan(1);
+    }
+  });
+
+  test('uses what another device heard where nothing can be transcribed', async () => {
+    expect(await run()).toEqual({ sections: 4, isWhole: true });
+    refs = [];
+    transcribe.mockClear();
+    expect(await run({ transcriber: undefined })).toEqual({ sections: 4, isWhole: true });
+    expect(refs).toHaveLength(4);
+    expect(transcribe).not.toHaveBeenCalled();
+  });
+
+  test('hears nothing again when this device measures the recording a little longer', async () => {
+    await run();
+    transcribe.mockClear();
+    const files = [{ ...wholeBook, duration: wholeBook.duration + 0.3 }];
+    expect(await run({ audiobook: createPairing({ files }) })).toMatchObject({ isWhole: true });
+    expect(transcribe).not.toHaveBeenCalled();
+  });
+
+  test('begins with the chapter being read', async () => {
+    await run({ sectionIndex: 3 });
+    expect(refs[0]!.sectionKey).toBe('ch3.xhtml');
+    expect(refs).toHaveLength(4);
+  });
+
+  test('goes on where it was stopped', async () => {
+    const abort = new AbortController();
+    const stopped = run({
+      signal: abort.signal,
+      onProgress: ({ done, total }) => {
+        if (done > total / 2) abort.abort();
+      },
+    });
+    await expect(stopped).rejects.toThrow();
+    const before = transcribe.mock.calls.length;
+    expect(before).toBeLessThan(10);
+
+    await run();
+    expect(transcribe).toHaveBeenCalledTimes(Math.ceil(wholeBook.duration / 180));
+    expect(new Set(refs.map(({ sectionKey }) => sectionKey)).size).toBe(4);
+  });
+
+  test('highlights the sentence that is read, and turns to where chapters really are', async () => {
+    await run();
+    const book = createBook();
+    const alignments = Object.fromEntries(refs.map((ref) => [ref.sectionKey, ref]));
+    const pairing = createPairing({ alignments });
+
+    // The title page is not read: the recording starts with chapter one.
+    expect(findPairedAudiobookSection(book, pairing, 0, 1)).toBe(1);
+    expect(narratedSectionAt(book, pairing, wholeBook.path, CHAPTER_SEC * 2.5)).toBe(3);
+    expect(narratedAudioChapters(book, pairing).map(({ sectionIndex }) => sectionIndex)).toEqual([
+      1,
+    ]);
+
+    const doc = parse(chapterHtml(2));
+    const alignment = await loadSectionAlignment(storage as never, alignments['ch2.xhtml']!);
+    const section = loadPairedAudiobookSection(book, pairing, 2, doc, 'en', alignment)!;
+    expect(section.textTiming).toBe('exact');
+    expect(section.pars).toHaveLength(90);
+    expect(section.pars[30]!.range.toString()).toBe(
+      `${chapterWords(2).slice(300, 310).join(' ')}.`,
+    );
+    expect(section.pars[30]!.clipBegin).toBeCloseTo(CHAPTER_SEC + 150, 0);
+  });
+
+  test('places chapters that are not timed yet between those that are', () => {
+    const book = createBook();
+    const at = (begin: number, end: number, key: string) => ({
+      [key]: { sectionKey: key, spans: [{ audioHref: wholeBook.path, begin, end }] },
+    });
+    const pairing = createPairing({
+      alignments: at(100, 700, 'ch2.xhtml') as unknown as PairedAudiobook['alignments'],
+    });
+    expect(getPairedSectionAudioSpan(book, pairing, 3)!.clipBegin).toBe(700);
+    expect(getPairedSectionAudioSpan(book, pairing, 1)!.clipEnd).toBe(100);
+  });
+});
+
+describe('tracksFromSidecars', () => {
+  const book = createBook();
+  const files: AudiobookFile[] = [
+    { id: 'a', name: '01.mp3', path: '/01.mp3', duration: 10 },
+    { id: 'b', name: '02.mp3', path: '/02.mp3', duration: 10 },
+  ];
+  const srt = (start: number, text: string) =>
+    `1\n00:00:0${start},000 --> 00:00:0${start + 1},000\n${text}\n`;
+  const words = (tracks: Awaited<ReturnType<typeof tracksFromSidecars>>) =>
+    tracks.map(({ audioHref, words }) => [
+      audioHref,
+      words.map(({ text, start }) => [text, start]),
+    ]);
+
+  test('gives each file its own subtitles', async () => {
+    const tracks = await tracksFromSidecars(
+      [
+        { kind: 'srt', name: '02.srt', targetFileId: 'b', text: srt(2, 'two') },
+        { kind: 'srt', name: '01.srt', targetFileId: 'a', text: srt(1, 'one') },
+      ],
+      files,
+      book,
+    );
+    expect(words(tracks)).toEqual([
+      ['/02.mp3', [['two', 2]]],
+      ['/01.mp3', [['one', 1]]],
+    ]);
+  });
+
+  test('runs one subtitle file on over all the files', async () => {
+    const text = `${srt(1, 'one')}\n2\n00:00:12,000 --> 00:00:13,000\ntwo\n`;
+    const tracks = await tracksFromSidecars([{ kind: 'srt', name: 'all.srt', text }], files, book);
+    expect(words(tracks)).toEqual([
+      ['/01.mp3', [['one', 1]]],
+      ['/02.mp3', [['two', 2]]],
+    ]);
+  });
+
+  test('takes the text a SMIL file times from the book', async () => {
+    const text = `<smil xmlns="http://www.w3.org/ns/SMIL"><body><par>
+      <text src="../text/ch1.xhtml#s0"/><audio src="../audio/01.mp3" clipBegin="0s" clipEnd="5s"/>
+    </par></body></smil>`;
+    const [track] = await tracksFromSidecars(
+      [{ kind: 'smil', name: 'smil/ch1.smil', text }],
+      files,
+      book,
+    );
+    expect(track!.audioHref).toBe('/01.mp3');
+    expect(track!.words[0]).toMatchObject({ text: chapterWords(1)[0], start: 0 });
+    expect(track!.words).toHaveLength(10);
+  });
+});

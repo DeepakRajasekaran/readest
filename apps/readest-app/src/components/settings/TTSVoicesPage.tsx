@@ -1,8 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { MdClose, MdSearch } from 'react-icons/md';
 import { PiSpinner } from 'react-icons/pi';
-import { useAuth } from '@/context/AuthContext';
-import { useAppRouter } from '@/hooks/useAppRouter';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useVoicePreview } from '@/hooks/useVoicePreview';
 import { getBookProgress } from '@/store/readerProgressStore';
@@ -11,7 +9,6 @@ import { MULTILINGUAL_LANG } from '@/services/tts/types';
 import { TTSUtils } from '@/services/tts/TTSUtils';
 import type { VoiceLibrary } from '@/services/tts/voiceLibrary';
 import { getPagePreviewText, getSampleText } from '@/services/tts/voicePreviewText';
-import { navigateToLogin, navigateToProfile } from '@/utils/nav';
 import VoiceList, { getVoiceLanguageName } from '@/components/tts/VoiceList';
 import { BoxedList, SettingsRow, SettingsSelect } from './primitives';
 import SubPageHeader from './SubPageHeader';
@@ -50,8 +47,6 @@ const TTSVoicesPage: React.FC<TTSVoicesPageProps> = ({
   onLeave,
 }) => {
   const _ = useTranslation();
-  const router = useAppRouter();
-  const { user } = useAuth();
   const [lang, setLang] = useState(initialLang);
   const [groups, setGroups] = useState<TTSVoicesGroup[] | null>(null);
   const [section, setSection] = useState(initialSection);
@@ -110,11 +105,7 @@ const TTSVoicesPage: React.FC<TTSVoicesPageProps> = ({
     onDefaultChange();
   };
 
-  const handleUpgrade = () => {
-    onLeave(activeSection);
-    if (user) navigateToProfile(router);
-    else navigateToLogin(router);
-  };
+  const handleUpgrade = () => {};
 
   const handleLangChange = (event: React.ChangeEvent<HTMLSelectElement>) => {
     preview.stop();

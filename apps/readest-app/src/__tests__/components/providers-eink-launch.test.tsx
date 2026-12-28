@@ -34,7 +34,11 @@ vi.mock('@/hooks/useSafeAreaInsets', () => ({ useSafeAreaInsets: vi.fn() }));
 vi.mock('@/hooks/useSettingsSync', () => ({ useSettingsSync: vi.fn() }));
 vi.mock('@/services/sync/replicaSettingsSync', () => ({ initSettingsSync: vi.fn() }));
 // Only the boot effect is under test, not the app shell around it.
-vi.mock('@/context/PHContext', () => ({ CSPostHogProvider: () => null, initPostHog: vi.fn() }));
+vi.mock('@/context/PHContext', () => ({
+  CSPostHogProvider: () => null,
+  initPostHog: vi.fn(),
+  isTelemetryConfigured: true,
+}));
 
 const root = document.documentElement;
 

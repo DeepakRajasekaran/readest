@@ -1,5 +1,6 @@
 import { mergeBookshelfStates, migrateBookshelfSettings } from '@/services/bookshelves/state';
 import { readPendingBookshelves } from '@/services/bookshelves/journal';
+import { OWN_CLOUD_USER_ID } from '@/types/replica';
 import { FileSystem } from '@/types/system';
 import { LibrarySecondarySortByType, ReadSettings, SystemSettings } from '@/types/settings';
 import { DEFAULT_HIGHLIGHT_COLORS, UserHighlightColor, ViewSettings } from '@/types/book';
@@ -193,7 +194,7 @@ export async function loadSettings(ctx: Context): Promise<SystemSettings> {
   // Other accounts' edits stay in the journal until their owner signs in.
   const user = JSON.parse(localStorage.getItem('user') || '{}') as { id?: string };
   for (const row of readPendingBookshelves()) {
-    if (row.user_id && row.user_id !== user.id) continue;
+    if (row.user_id && row.user_id !== user.id && row.user_id !== OWN_CLOUD_USER_ID) continue;
     settings.bookshelves = mergeBookshelfStates(settings.bookshelves, {
       rows: { [row.replica_id]: row },
     });

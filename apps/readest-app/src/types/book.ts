@@ -842,6 +842,12 @@ export interface AudiobookFile {
   name: string;
   path: string;
   duration: number;
+  relativePath?: string;
+  /** True when `path` is an absolute in-place user path instead of Books-relative. */
+  linked?: boolean;
+  discNumber?: number;
+  trackNumber?: number;
+  codec?: string;
 }
 
 export interface AudiobookChapter {
@@ -855,6 +861,63 @@ export interface AudiobookChapter {
 export interface AudiobookChapterMapping {
   ebookChapterId: string;
   audioChapterId: string;
+  /** The last one, where a chapter is read across several, also across files. */
+  lastAudioChapterId?: string;
+}
+
+export type AudiobookLayoutKind =
+  | 'single-chaptered'
+  | 'single-unchaptered'
+  | 'flat-multi'
+  | 'hierarchical-multi'
+  | 'mixed-multi'
+  | 'sidecar-bundle';
+
+export type AudiobookSidecarKind =
+  | 'smil'
+  | 'srt'
+  | 'vtt'
+  | 'lrc'
+  | 'transcript-json'
+  | 'aeneas-json'
+  | 'cue'
+  | 'chapters-txt'
+  | 'playlist';
+
+export interface AudiobookSidecar {
+  id: string;
+  kind: AudiobookSidecarKind;
+  name: string;
+  path: string;
+  relativePath?: string;
+  linked?: boolean;
+  targetFileId?: string;
+}
+
+export type AudiobookAlignmentSource =
+  | 'smil'
+  | 'subtitle'
+  | 'whisper-local'
+  | 'whisper-http'
+  | 'storyteller';
+
+/** A stretch of one audio file, in seconds. */
+export interface AudiobookAlignmentSpan {
+  audioHref: string;
+  begin: number;
+  end: number;
+}
+
+export interface AudiobookAlignmentRef {
+  sectionKey: string;
+  /** Path under Books/<bookHash>/audiobook/alignments/<file> (or absolute if linked). */
+  path: string;
+  source: AudiobookAlignmentSource;
+  confidence: number;
+  updatedAt: number;
+  linked?: boolean;
+  /** Where the section is read. */
+  spans: AudiobookAlignmentSpan[];
 }
 
 /**
@@ -897,9 +960,20 @@ export interface PairedAudiobook {
   version: 1;
   title?: string;
   narrator?: string;
+  storageMode?: 'copied' | 'linked';
+  rootFolder?: string;
+  layoutKind?: AudiobookLayoutKind;
   files: AudiobookFile[];
   chapters: AudiobookChapter[];
   mappings: AudiobookChapterMapping[];
+  sidecars?: AudiobookSidecar[];
+  /** Where the text of each spine section is read, by section href. */
+  alignments?: Record<string, AudiobookAlignmentRef>;
+  /**
+   * The whole recording is transcribed: sections without timings aren't in it.
+   * False while that was started and is to go on.
+   */
+  textSynced?: boolean;
   createdAt: number;
   source?: PairedAudiobookAbsSource | PairedAudiobookBookOrbitSource;
 }

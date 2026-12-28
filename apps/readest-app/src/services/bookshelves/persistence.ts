@@ -3,7 +3,7 @@ import type { BookshelfDefinition, BookshelfState, BookshelfReplicaRow } from '@
 import type { ReplicaRow } from '@/types/replica';
 import type { EnvConfigType } from '@/services/environment';
 import { useSettingsStore } from '@/store/settingsStore';
-import { getUserID } from '@/utils/access';
+import { getStoredSyncOwner, getSyncOwner } from '@/services/sync/ownCloud/owner';
 import { getReplicaSync } from '@/services/sync/replicaSync';
 import { isSyncCategoryEnabled } from '@/services/sync/syncCategories';
 import { HlcGenerator } from '@/libs/crdt';
@@ -57,7 +57,7 @@ const publishPendingBookshelves = async (env: EnvConfigType, userId: string | nu
 };
 export const replayBookshelfOperations = async (env: EnvConfigType) => {
   recoverBookshelfBatches();
-  const userId = await getUserID();
+  const userId = await getSyncOwner();
   const pending = readPendingBookshelves();
   // Reapply the journal first: a crash between journaling and saving settings
   // cannot lose the user's changes, whether or not sync is currently enabled.
@@ -81,8 +81,7 @@ export const saveBookshelfDraft = async (
   // may refresh an expired token, so awaiting it would block durable local saves
   // offline and mistake a failed refresh for an anonymous edit. The sync manager
   // still checks the authenticated account before publishing any queued row.
-  const user = JSON.parse(localStorage.getItem('user') || '{}') as { id?: string };
-  const userId = user.id || '';
+  const userId = getStoredSyncOwner();
   const { settings } = useSettingsStore.getState();
   const deviceId = settings.replicaDeviceId || 'local';
   // A copy of the sync clock. A shelf edited while the device clock ran ahead

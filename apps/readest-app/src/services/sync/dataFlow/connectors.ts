@@ -245,7 +245,7 @@ const cloudConnectors = ({ settings, signedIn, plan }: ConnectorContext): FlowCo
   // Only iCloud is left out where it can't run. The others are still set up when
   // their web token is gone, and their check says so.
   const backends = getActiveFileSyncBackends(settings, plan).filter(
-    (kind) => kind !== 'icloud' || canBackendRun(kind),
+    (kind) => (kind !== 'icloud' && kind !== 'local') || canBackendRun(kind),
   );
   for (const kind of backends) {
     const slice = settings[settingsKeyForBackend(kind)];

@@ -78,6 +78,7 @@ const ICONS: Record<ConnectorId, React.ElementType> = {
   onedrive: RiMicrosoftLine,
   icloud: RiAppleLine,
   dropbox: RiDropboxLine,
+  local: RiCloudLine,
 };
 
 const HEALTH_ICONS = { ok: RiCheckLine, failed: RiAlertLine, unknown: RiSubtractLine };

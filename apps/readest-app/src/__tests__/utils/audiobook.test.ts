@@ -137,10 +137,20 @@ describe('canPairAudiobook', () => {
     );
   });
 
-  it('rejects other formats streamed from Audiobookshelf', () => {
-    expect(canPairAudiobook({ book: { format: 'ABS' }, docFormat: 'MOBI', bookDoc: { toc } })).toBe(
-      false,
-    );
+  it.each([
+    'MOBI',
+    'AZW3',
+    'FB2',
+    'TXT',
+    'MD',
+    'HTML',
+  ] as const)('allows a %s book, also without a table of contents', (docFormat) => {
+    expect(
+      canPairAudiobook({ book: { format: docFormat }, docFormat, bookDoc: { sections: [{}] } }),
+    ).toBe(true);
+  });
+
+  it('rejects a PDF, whose pages are fixed', () => {
     expect(
       canPairAudiobook({
         book: { format: 'ABS' },
@@ -150,7 +160,7 @@ describe('canPairAudiobook', () => {
     ).toBe(false);
   });
 
-  it('rejects fixed-layout EPUBs, books without a table of contents, and unloaded books', () => {
+  it('rejects fixed-layout EPUBs, books without any text, and unloaded books', () => {
     expect(
       canPairAudiobook({
         book: { format: 'EPUB' },

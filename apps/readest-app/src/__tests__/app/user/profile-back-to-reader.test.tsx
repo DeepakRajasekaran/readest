@@ -37,15 +37,11 @@ vi.mock('@/hooks/useQuotaStats', () => ({
   useQuotaStats: () => ({ quotas: [], userProfilePlan: 'free', customizationPurchased: false }),
 }));
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (key: string) => key }));
+vi.mock('@/utils/supabase', () => ({ isSupabaseConfigured: true }));
 vi.mock('@/hooks/useUserActions', () => ({ useUserActions: () => ({}) }));
-vi.mock('@/hooks/useAvailablePlans', () => ({
-  useAvailablePlans: () => ({ availablePlans: [], iapAvailable: true }),
-}));
 vi.mock('@/utils/nav', () => ({ navigateBackFromProfile: vi.fn() }));
 vi.mock('@/utils/event', () => ({ eventDispatcher: { dispatch: vi.fn() } }));
 vi.mock('@/services/environment', () => ({ isTauriAppPlatform: () => false }));
-vi.mock('@/libs/payment/iap/client', () => ({}));
-vi.mock('@/libs/payment/stripe/client', () => ({}));
 vi.mock('@/components/LegalLinks', () => ({ default: () => null }));
 vi.mock('@/components/Spinner', () => ({ default: () => null }));
 vi.mock('@/components/Toast', () => ({ Toast: () => null }));
@@ -57,8 +53,6 @@ vi.mock('@/app/user/components/Header', () => ({
   ),
 }));
 vi.mock('@/app/user/components/UserInfo', () => ({ default: () => null }));
-vi.mock('@/app/user/components/UsageStats', () => ({ default: () => null }));
-vi.mock('@/app/user/components/PlansComparison', () => ({ default: () => null }));
 vi.mock('@/app/user/components/StorageManager', () => ({ default: () => null }));
 vi.mock('@/app/user/components/SharedLinksSection', () => ({ default: () => null }));
 vi.mock('@/app/user/components/SyncPassphraseSection', () => ({
@@ -66,19 +60,6 @@ vi.mock('@/app/user/components/SyncPassphraseSection', () => ({
 }));
 vi.mock('@/app/user/components/SyncCategoriesSection', () => ({
   SyncCategoriesSection: () => null,
-}));
-vi.mock('@/app/user/components/Checkout', () => ({ default: () => null }));
-vi.mock('@/app/user/components/gift/GiftCardsSection', () => ({ default: () => null }));
-vi.mock('@/libs/payment/gift/client', () => ({
-  claimGiftCards: vi.fn().mockResolvedValue(0),
-  fetchGiftPrices: vi.fn().mockResolvedValue([]),
-  fetchGiftCards: vi.fn().mockResolvedValue({
-    sent: [],
-    received: [],
-    giftPlan: 'free',
-    giftActiveUntil: null,
-    giftOnly: false,
-  }),
 }));
 
 afterEach(() => {

@@ -1,3 +1,4 @@
+import { isSupabaseConfigured } from '@/utils/accountServer';
 import { isBookOrbitSyncedBook } from '@/services/bookorbit/librarySync';
 import { Book, BooksGroup, ReadingStatus } from '@/types/book';
 import {
@@ -1551,7 +1552,9 @@ export const getBookContextMenuItemIds = (
     }
     // Share is offered for any local-or-uploaded book; the dialog uploads first
     // if the book hasn't been pushed yet.
-    if ((book.downloadedAt || book.uploadedAt) && !isAudiobook(book)) ids.push('share');
+    if (isSupabaseConfigured && (book.downloadedAt || book.uploadedAt) && !isAudiobook(book)) {
+      ids.push('share');
+    }
     // LocalSend needs the file on this device; cloud-only books are excluded.
     if (opts?.localSend && (book.downloadedAt || book.filePath)) ids.push('sendNearby');
   }

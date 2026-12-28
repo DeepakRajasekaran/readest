@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import AudiobookPairingDialog from '@/app/reader/components/audiobook/AudiobookPairingDialog';
 import type { BookDoc } from '@/libs/document';
+import { useAudiobookTextSyncStore } from '@/store/audiobookTextSyncStore';
 import type { AudiobookChapter, PairedAudiobook } from '@/types/book';
 
 const h = vi.hoisted(() => {
@@ -114,6 +115,7 @@ const bookDoc = {
 
 describe('AudiobookPairingDialog', () => {
   beforeEach(() => {
+    useAudiobookTextSyncStore.setState({ start: vi.fn(async () => 0) });
     h.config.audiobook = h.association;
     h.appService = null;
     h.selectFiles.mockReset();

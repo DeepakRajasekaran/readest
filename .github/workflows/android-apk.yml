@@ -1,0 +1,88 @@
+name: Android APK
+
+# Builds the APK of this fork and attaches it to a release of its own.
+# release.yml needs the signing secrets of the upstream project.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
+      KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: git submodule update --init --recursive
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: 'platform-tools'
+      - run: sdkmanager "ndk;28.2.13676358"
+      - run: pnpm install --frozen-lockfile --prefer-offline
+      - run: pnpm --filter @readest/readest-app setup-vendors
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: build APK
+        working-directory: apps/readest-app
+        run: |
+          export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          echo "NEXT_PUBLIC_APP_PLATFORM=tauri" > .env.local
+          rm -rf src-tauri/gen/android
+          pnpm tauri android init
+          pnpm tauri icon src-tauri/app-icon.png
+          git checkout .
+
+          keystore="$RUNNER_TEMP/keystore.jks"
+          if [ -n "$KEY_BASE64" ]; then
+            base64 -d <<< "$KEY_BASE64" > "$keystore"
+          else
+            # Android updates an app only with the same key: without the
+            # secrets, each build has to be installed afresh.
+            echo "::warning::No ANDROID_KEY_* secrets: signing with a key for this build only"
+            KEY_ALIAS=build KEY_PASSWORD=$(openssl rand -hex 16)
+            keytool -genkeypair -keystore "$keystore" -alias "$KEY_ALIAS" -storepass "$KEY_PASSWORD" \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Readest build"
+          fi
+          printf 'keyAlias=%s\npassword=%s\nstoreFile=%s\n' "$KEY_ALIAS" "$KEY_PASSWORD" "$keystore" \
+            > src-tauri/gen/android/keystore.properties
+
+          pnpm tauri android build -t aarch64
+          version=$(node -p "require('./package.json').version")
+          apk="Readest_${version}_arm64.apk"
+          cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "$apk"
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify "$apk"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "APK=apps/readest-app/$apk" >> "$GITHUB_ENV"
+
+      - name: attach APK to a release
+        run: |
+          gh release create "v$VERSION-apk.$GITHUB_RUN_NUMBER" "$APK" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Readest $VERSION APK, build $GITHUB_RUN_NUMBER" \
+            --notes "Android APK for arm64 phones and tablets, built from $GITHUB_SHA."

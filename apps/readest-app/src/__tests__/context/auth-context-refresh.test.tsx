@@ -5,6 +5,7 @@ import { AuthProvider, useAuth } from '@/context/AuthContext';
 
 const { refreshSession } = vi.hoisted(() => ({ refreshSession: vi.fn() }));
 vi.mock('@/utils/supabase', () => ({
+  isSupabaseConfigured: true,
   supabase: {
     auth: {
       refreshSession,

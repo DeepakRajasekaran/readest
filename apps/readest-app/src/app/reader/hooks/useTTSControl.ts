@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useEnv } from '@/context/EnvContext';
+import { useAudiobookTextSyncResume } from './useAudiobookTextSyncResume';
 import { useAuth } from '@/context/AuthContext';
 import { useThemeStore } from '@/store/themeStore';
 import { useBookDataStore } from '@/store/bookDataStore';
@@ -89,6 +90,7 @@ const isTypingNote = () => !!document.activeElement?.hasAttribute('data-note-edi
 export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProps) => {
   const _ = useTranslation();
   const { appService, envConfig } = useEnv();
+  useAudiobookTextSyncResume(bookKey);
   const { user } = useAuth();
   const { isDarkMode, themeCode } = useThemeStore();
   const getBookData = useBookDataStore((s) => s.getBookData);
@@ -498,7 +500,9 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     };
     const handleQuotaExceeded = () => {
       eventDispatcher.dispatch('toast', {
-        message: _('Daily TTS limit reached. Upgrade your plan or try again tomorrow.'),
+        message: _(
+          'Daily TTS limit reached for this service. Try another voice or configure your own TTS endpoint.',
+        ),
         type: 'error',
         timeout: 5000,
       });
@@ -909,6 +913,17 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     return () => observer.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ttsController, bookKey, viewInited]);
+
+  // The recording's text is timed in the background, also while it plays.
+  useEffect(() => {
+    const handleTextSynced = (event: CustomEvent) => {
+      const { bookHash, audiobook } = event.detail;
+      if (bookHash !== getBookHashFromKey(bookKey)) return;
+      void ttsControllerRef.current?.updatePairedAudiobook(audiobook);
+    };
+    eventDispatcher.on('audiobook-text-synced', handleTextSynced);
+    return () => eventDispatcher.off('audiobook-text-synced', handleTextSynced);
+  }, [bookKey]);
 
   // Location tracking — keep followingTTSLocationRef in sync with showBackToCurrentTTSLocation
   useEffect(() => {

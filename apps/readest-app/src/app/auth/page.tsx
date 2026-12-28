@@ -23,7 +23,6 @@ import { start, cancel, onUrl, onInvalidUrl } from '@fabianlars/tauri-plugin-oau
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { invoke } from '@tauri-apps/api/core';
 import { handleAuthCallback, parseOAuthCallbackUrl } from '@/helpers/auth';
-import { getUserProfilePlan } from '@/utils/access';
 import { getHorizontalInsetStyle } from '@/utils/insets';
 import { notifyLaunchReady } from '@/utils/launchReady';
 import { checkSignInDeviceLimit, hasDeviceLimit, signOutSyncDevice } from '@/libs/syncDevices';
@@ -204,10 +203,7 @@ export default function AuthPage() {
       return;
     }
     if (accessToken) {
-      let nextPath = next ?? '/';
-      if (getUserProfilePlan(accessToken) === 'free') {
-        nextPath = '/user';
-      }
+      const nextPath = next ?? '/';
       heldDestination.current = type === 'recovery' ? '/auth/recovery' : nextPath;
       const attempt = abandonedSignIns.current;
       const isLive = () => attempt === abandonedSignIns.current;

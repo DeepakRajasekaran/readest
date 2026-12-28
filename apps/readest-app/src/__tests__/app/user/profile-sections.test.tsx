@@ -32,20 +32,11 @@ vi.mock('@/hooks/useQuotaStats', () => ({
 }));
 vi.mock('@/hooks/useAICredits', () => ({ useAICredits: () => mocks.aiCredits }));
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (key: string) => key }));
+vi.mock('@/utils/supabase', () => ({ isSupabaseConfigured: true }));
 vi.mock('@/hooks/useUserActions', () => ({ useUserActions: () => ({ signingOut: false }) }));
-vi.mock('@/hooks/useAvailablePlans', () => ({
-  useAvailablePlans: () => ({ availablePlans: [], iapAvailable: false }),
-}));
 vi.mock('@/utils/nav', () => ({ navigateBackFromProfile: vi.fn() }));
 vi.mock('@/utils/event', () => ({ eventDispatcher: { dispatch: vi.fn() } }));
 vi.mock('@/services/environment', () => ({ isTauriAppPlatform: () => false }));
-vi.mock('@/libs/payment/iap/client', () => ({}));
-vi.mock('@/libs/payment/stripe/client', () => ({}));
-vi.mock('@/libs/payment/gift/client', () => ({
-  claimGiftCards: vi.fn().mockResolvedValue(0),
-  fetchGiftPrices: vi.fn().mockResolvedValue([]),
-  fetchGiftCards: vi.fn().mockResolvedValue({ giftPlan: 'free', giftActiveUntil: null }),
-}));
 vi.mock('@/components/LegalLinks', () => ({ default: () => null }));
 vi.mock('@/components/Spinner', () => ({ default: () => null }));
 vi.mock('@/components/Toast', () => ({ Toast: () => null }));
@@ -128,7 +119,7 @@ it('goes back to the account page from Manage Sync opened there', () => {
 
   goBack();
   expect(screen.queryByText('sync categories section')).toBeNull();
-  expect(screen.getByText('usage stats')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Manage Sync' })).toBeTruthy();
   expect(navigateBackFromProfile).not.toHaveBeenCalled();
 });
 
@@ -137,15 +128,7 @@ it('opens the account page for section=shared-links', () => {
   render(<ProfilePage />);
 
   expect(screen.queryByText('shared links section')).toBeNull();
-  expect(screen.getByText('usage stats')).toBeTruthy();
-});
-
-it("shows this week's AI credits in the usage card", () => {
-  mocks.params = new URLSearchParams({ redirect: '/library' });
-  mocks.aiCredits = { name: 'AI Credits' };
-  render(<ProfilePage />);
-
-  expect(screen.getByText('AI Credits')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Manage Sync' })).toBeTruthy();
 });
 
 // Signing in as someone else in another tab changes the user under the page.

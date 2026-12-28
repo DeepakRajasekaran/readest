@@ -7,6 +7,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { StatisticsDb } from '@/services/statistics/statisticsDb';
 import { useLibraryStore } from '@/store/libraryStore';
 import type { AppService } from '@/types/system';
+import { isOwnCloudActive } from '@/services/sync/ownCloud/owner';
 import { isSyncCategoryEnabled } from '@/services/sync/syncCategories';
 import { getDailySeconds, getStreaks, toDateKey } from '@/services/statistics/readingStats';
 import {
@@ -156,14 +157,14 @@ const ReadingStatsContent: React.FC<ReadingStatsContentProps> = ({ page, onPage 
         await load(db);
         // Only an open book pulls stats, so from the library this device may
         // not have the account's other devices yet: show what's here, then pull.
-        if (user && isSyncCategoryEnabled('stats')) {
+        if ((user || isOwnCloudActive()) && isSyncCategoryEnabled('stats')) {
           // Loaded here so the menus that import this dialog don't pull the
           // sync client (and its API base URL) into their module graph.
-          const [{ SyncClient }, { pullStats }] = await Promise.all([
-            import('@/libs/sync'),
+          const [{ getStatsClient }, { pullStats }] = await Promise.all([
+            import('@/services/sync/ownCloud/stats'),
             import('@/services/statistics/statsSync'),
           ]);
-          await pullStats(db, new SyncClient()).catch((err) =>
+          await pullStats(db, getStatsClient(!!user)!).catch((err) =>
             console.warn('Failed to pull reading stats:', err),
           );
           await load(db);

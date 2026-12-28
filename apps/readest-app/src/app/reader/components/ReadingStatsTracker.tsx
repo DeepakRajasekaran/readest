@@ -17,7 +17,7 @@ import {
 import { pageFromFraction } from '@/services/statistics/ttsStatsRecorder';
 import { getBookHashFromKey, ttsSessionManager } from '@/services/tts/TTSSessionManager';
 import { DEFAULT_STATS_TRACKING_CONFIG, type ReadingSpeedSample } from '@/types/statistics';
-import { SyncClient } from '@/libs/sync';
+import { getStatsClient } from '@/services/sync/ownCloud/stats';
 import { BookOrbitClient } from '@/services/bookorbit/BookOrbitClient';
 import { pushStatsToBookOrbit } from '@/services/bookorbit/statsPush';
 import { GrimmoryClient, grimmoryAccountKey } from '@/services/grimmory/GrimmoryClient';
@@ -108,7 +108,7 @@ export default function ReadingStatsTracker({ bookKey }: { bookKey: string }) {
   const authors = book?.author ?? '';
   const bookLanguage = getBookLangCode(bookData?.bookDoc?.metadata?.language);
 
-  const syncEnabled = () => !!user && isSyncCategoryEnabled('stats');
+  const getClient = () => (isSyncCategoryEnabled('stats') ? getStatsClient(!!user) : null);
 
   // BookOrbit stats push needs no Readest account — only the integration.
   const bookOrbitStatsPush = (db: StatisticsDb): Promise<unknown> | undefined => {
@@ -151,7 +151,8 @@ export default function ReadingStatsTracker({ bookKey }: { bookKey: string }) {
   };
 
   const pushToAllTargets = (db: StatisticsDb, closing = false) => {
-    if (syncEnabled()) runBestEffort(pushStats(db, new SyncClient()));
+    const client = getClient();
+    if (client) runBestEffort(pushStats(db, client));
     const bookOrbitPush = bookOrbitStatsPush(db);
     if (bookOrbitPush) runBestEffort(bookOrbitPush);
     const grimmoryPush = grimmoryStatsPush(db, closing);
@@ -175,7 +176,8 @@ export default function ReadingStatsTracker({ bookKey }: { bookKey: string }) {
       opening.then((db) => {
         if (cancelled) return;
         dbRef.current = db;
-        if (syncEnabled()) runBestEffort(pullStats(db, new SyncClient()));
+        const client = getClient();
+        if (client) runBestEffort(pullStats(db, client));
       }),
     );
     return () => {

@@ -239,6 +239,16 @@ export const useFileSync = (bookKey: string) => {
           case 'dropbox':
             next = { ...next, dropbox: { ...next.dropbox, lastSyncedAt: ts } };
             break;
+          case 'local':
+            next = {
+              ...next,
+              localFolder: {
+                enabled: !!next.localFolder?.enabled,
+                ...next.localFolder,
+                lastSyncedAt: ts,
+              },
+            };
+            break;
         }
       }
       setSettings(next);
@@ -258,6 +268,7 @@ export const useFileSync = (bookKey: string) => {
       activeKindsKey,
       `webdav:${w?.serverUrl}:${w?.username}:${w?.password}:${w?.rootPath}`,
       `gdrive:${settings.googleDrive?.enabled}`,
+      `local:${settings.localFolder?.enabled}:${settings.localFolder?.folderPath}`,
       `s3:${c?.endpoint}:${c?.region}:${c?.bucket}:${c?.accessKeyId}:${c?.secretAccessKey}`,
       `onedrive:${settings.onedrive?.enabled}`,
       `dropbox:${settings.dropbox?.enabled}`,
@@ -266,6 +277,7 @@ export const useFileSync = (bookKey: string) => {
     activeKindsKey,
     settings.webdav,
     settings.googleDrive,
+    settings.localFolder,
     settings.s3,
     settings.onedrive,
     settings.dropbox,

@@ -6,6 +6,7 @@ import { useFileSelector } from '@/hooks/useFileSelector';
 import { useTranslation } from '@/hooks/useTranslation';
 import type { BookDoc } from '@/libs/document';
 import {
+  canTranscribeLocally,
   getMissingLocalPart,
   loadTranscriptionConfig,
   saveTranscriptionConfig,
@@ -67,7 +68,7 @@ const AudiobookTextSyncCard = ({ bookKey, bookDoc, audiobook }: AudiobookTextSyn
 
   const isRunning = sync?.status === 'running';
   const syncedCount = Object.keys(audiobook.alignments ?? {}).length;
-  const canRunLocally = appService?.appPlatform === 'tauri' && !appService.isMobileApp;
+  const canRunLocally = !!appService && canTranscribeLocally(appService);
 
   const updateConfig = (update: Partial<TranscriptionConfig>) => {
     const next = { ...config, ...update };
@@ -202,7 +203,7 @@ const AudiobookTextSyncCard = ({ bookKey, bookDoc, audiobook }: AudiobookTextSyn
               onChange={(event) => updateConfig({ mode: event.target.value as TranscriptionMode })}
             >
               <option value='off'>{_('Off')}</option>
-              {canRunLocally && <option value='local'>{_('On this computer')}</option>}
+              {canRunLocally && <option value='local'>{_('On this device')}</option>}
               <option value='server'>{_('On a Whisper server')}</option>
             </select>
           </label>
@@ -218,7 +219,7 @@ const AudiobookTextSyncCard = ({ bookKey, bookDoc, audiobook }: AudiobookTextSyn
               <SettingsField label={_('API Key (optional)')} type='password' {...field('apiKey')} />
             </>
           )}
-          {config.mode === 'local' && (
+          {config.mode === 'local' && !appService?.isMobileApp && (
             <>
               <SettingsField
                 label={_('Another Model (optional)')}

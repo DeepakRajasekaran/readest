@@ -68,6 +68,14 @@ data class TTSMessageEvent(
 )
 
 @InvokeArg
+class CutAudioSpanArgs {
+    var path: String = ""
+    var begin: Double = 0.0
+    var end: Double = 0.0
+    var wav: String = ""
+}
+
+@InvokeArg
 class SpeakArgs(
     val text: String? = "",
     val preload: Boolean? = false
@@ -1093,6 +1101,21 @@ class NativeTTSPlugin(private val activity: Activity) : Plugin(activity) {
         })
     }
     
+    private val audioSpanCutter = AudioSpanCutter()
+
+    @Command
+    fun cut_audio_span(invoke: Invoke) {
+        val args = invoke.parseArgs(CutAudioSpanArgs::class.java)
+        coroutineScope.launch(Dispatchers.IO) {
+            try {
+                audioSpanCutter.cut(args.path, args.begin, args.end, File(args.wav))
+                invoke.resolve()
+            } catch (e: Exception) {
+                invoke.reject("Failed to decode the audio: ${e.message}")
+            }
+        }
+    }
+
     private fun startIdleTimer() {
         idleHandler.removeCallbacks(idleShutdownRunnable)
         idleHandler.postDelayed(idleShutdownRunnable, IDLE_TIMEOUT_MS)

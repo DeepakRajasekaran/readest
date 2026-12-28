@@ -97,25 +97,30 @@ The pairing wizard follows Continuum's anchor-and-review flow:
 3. Readest matches the recording to the book by titles and numbers, and by
    length where the recording isn't cut at the book's chapters
    (`src/services/audiobook/autoMatch.ts`). Review the rows and correct any.
-4. Pairing starts the text sync.
+4. Pairing starts the text sync, and sets the book's speed to 1x, the narrator's
+   own pace.
 
 ### Text sync
 
 `src/services/audiobook/align/` finds when each sentence is spoken. On desktop
-`src-tauri/src/whisper_align.rs` transcribes the recording with whisper.cpp's
-`whisper-cli`, after `ffmpeg` cuts it into spans, and `tokenAligner.ts` lines the
-words up with the book's text. The model is downloaded on first use. The work
-goes on in the background, resumes when the book is opened again, and its
-transcripts travel with Book Data, so a phone gets what a computer made. Until a
-chapter is synced, it plays without a highlight. A streamed recording can't be
-transcribed.
+and Android `src-tauri/src/whisper_align.rs` transcribes the recording with
+whisper.cpp's `whisper-cli`, and `tokenAligner.ts` lines the words up with the
+book's text. The spans it transcribes are cut by `ffmpeg`, on Android by the
+system's decoders (`AudioSpanCutter.kt`). The model is downloaded on first use.
+The work goes on in the background, resumes when the book is opened again, and
+its transcripts travel with Book Data, so one device gets what another made.
+Until a chapter is synced, it plays without a highlight. A streamed recording
+can't be transcribed. iOS starts no other programs, so there the timing comes
+from another device, a Whisper server or subtitles.
 
 `whisper-cli` is looked up next to the app's executable, then on `PATH`. To
 bundle it, build it from <https://github.com/ggml-org/whisper.cpp> with
 `cmake -B build -DBUILD_SHARED_LIBS=OFF && cmake --build build -j --config
 Release --target whisper-cli`, copy it to
 `src-tauri/binaries/whisper-cli-<target triple>`, and build with
-`--config src-tauri/tauri.whisper.conf.json` (`pnpm build-linux-rpm` does).
+`--config src-tauri/tauri.whisper.conf.json` (`pnpm build-linux-rpm` does). For
+Android, `scripts/build-whisper-android.sh` puts it among the app's native
+libraries.
 
 When one audio chapter is reused for consecutive ebook chapters, Readest treats
 them as one continuous run. Chapters in the same spine document share one text

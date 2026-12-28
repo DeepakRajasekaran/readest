@@ -42,6 +42,7 @@ const h = vi.hoisted(() => {
     parseAudiobookFile: vi.fn(),
     saveConfig: vi.fn(),
     previewStop: vi.fn(),
+    requestStoragePermission: vi.fn(),
   };
 });
 
@@ -94,6 +95,10 @@ vi.mock('@/store/settingsStore', () => ({
 
 vi.mock('@/services/audiobook/metadata', () => ({
   parseAudiobookFile: h.parseAudiobookFile,
+}));
+
+vi.mock('@/utils/permission', () => ({
+  requestStoragePermission: h.requestStoragePermission,
 }));
 
 vi.mock('@/services/audiobook/preview', () => ({
@@ -238,11 +243,133 @@ describe('AudiobookPairingDialog', () => {
     expect(appService.deleteFile).not.toHaveBeenCalled();
     const saved = h.saveConfig.mock.calls[0]![2].audiobook as PairedAudiobook;
     expect(saved.files.map((file) => file.name)).toEqual(['ep1.mp3', 'ep2.mp3', 'ep3.mp3']);
+    // The speed chosen since stays.
+    expect(h.saveConfig.mock.calls[0]![2].viewSettings).not.toHaveProperty('ttsRate');
     expect(saved.mappings).toEqual([
       { ebookChapterId: 'chapter-1.xhtml', audioChapterId: 'audio-0:0' },
       { ebookChapterId: 'chapter-2.xhtml', audioChapterId: 'audio-2:0' },
       { ebookChapterId: 'chapter-3.xhtml', audioChapterId: 'audio-1:0' },
     ]);
+  });
+
+  describe('on Android', () => {
+    beforeEach(() => {
+      h.config.audiobook = undefined;
+      h.requestStoragePermission.mockReset().mockResolvedValue(true);
+    });
+
+    it('keeps a picked file, which it is only lent, as a copy of its own', async () => {
+      const lent = '/data/cache/0f3e.m4b';
+      const files: Record<string, string> = {};
+      const deleteFile = vi.fn();
+      h.appService = {
+        appPlatform: 'tauri',
+        isAndroidApp: true,
+        isMobileApp: true,
+        openFile: async () =>
+          Object.assign(new File(['audio'], 'book.m4b'), {
+            getNativeLocation: () => ({ path: lent }),
+          }),
+        createDir: vi.fn(),
+        copyFile: vi.fn(async (from: string, _: string, to: string) => {
+          files[to] = from;
+        }),
+        deleteFile,
+        loadLibraryBooks: async () => [],
+      };
+      h.selectFiles.mockResolvedValue({
+        files: [{ path: 'content://media/audio/7', name: 'book.m4b' }],
+      });
+      h.parseAudiobookFile.mockResolvedValue({
+        id: 'audio-0',
+        name: 'book.m4b',
+        duration: 60,
+        chapters: [{ id: 'audio-0:0', fileId: 'audio-0', label: 'Chapter 1', start: 0, end: 60 }],
+      });
+      h.saveConfig.mockResolvedValue(undefined);
+      const onClose = vi.fn();
+      const book = {
+        toc: bookDoc.toc!.slice(0, 1),
+        sections: [],
+        splitTOCHref: (href: string) => [href],
+      } as unknown as BookDoc;
+      const { unmount } = render(
+        <AudiobookPairingDialog bookKey='book-hash-view' bookDoc={book} onClose={onClose} />,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /Select Audio File/ }));
+      await screen.findByText('Review Chapter Mapping');
+      fireEvent.click(screen.getByText('Pair Audiobook'));
+      await waitFor(() => expect(onClose).toHaveBeenCalled());
+
+      const saved = h.saveConfig.mock.calls[0]![2].audiobook as PairedAudiobook;
+      expect(saved.storageMode).toBe('copied');
+      // At the narrator's pace, not the faster one of computer voices.
+      expect(h.saveConfig.mock.calls[0]![2].viewSettings.ttsRate).toBe(1);
+      expect(files[saved.files[0]!.path]).toBe(lent);
+      unmount();
+      await waitFor(() => expect(deleteFile).toHaveBeenCalledWith(lent, 'None'));
+    });
+
+    it('keeps the temporary copies while the tracks are put in order', async () => {
+      const deleteFile = vi.fn(async () => {});
+      h.appService = {
+        appPlatform: 'tauri',
+        isAndroidApp: true,
+        isMobileApp: true,
+        openFile: async (path: string) =>
+          Object.assign(new File(['audio'], `${path.at(-1)}.mp3`), {
+            getNativeLocation: () => ({ path: `/data/cache/${path.at(-1)}.mp3` }),
+          }),
+        deleteFile,
+        loadLibraryBooks: async () => [],
+      };
+      h.selectFiles.mockResolvedValue({
+        files: [1, 2].map((n) => ({ path: `content://media/audio/${n}`, name: `${n}.mp3` })),
+      });
+      h.parseAudiobookFile.mockImplementation(async (file: File, id: string) => ({
+        id,
+        name: file.name,
+        duration: 60,
+        chapters: [{ id: `${id}:0`, fileId: id, label: file.name, start: 0, end: 60 }],
+      }));
+      const onClose = vi.fn();
+      const book = {
+        ...bookDoc,
+        sections: [],
+        splitTOCHref: (href: string) => [href],
+      } as unknown as BookDoc;
+      const { unmount } = render(
+        <AudiobookPairingDialog bookKey='book-hash-view' bookDoc={book} onClose={onClose} />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: /Select Audio File/ }));
+      await screen.findByText('Review Chapter Mapping');
+      fireEvent.click(screen.getAllByRole('button', { name: /Move down/i })[0]!);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(deleteFile).not.toHaveBeenCalled();
+
+      unmount();
+      await waitFor(() => expect(deleteFile).toHaveBeenCalledTimes(2));
+    });
+
+    it('asks for access to files before a folder is picked', async () => {
+      h.requestStoragePermission.mockResolvedValue(false);
+      const selectDirectory = vi.fn();
+      h.appService = {
+        appPlatform: 'tauri',
+        isAndroidApp: true,
+        isMobileApp: true,
+        selectDirectory,
+        loadLibraryBooks: async () => [],
+      };
+      render(
+        <AudiobookPairingDialog bookKey='book-hash-view' bookDoc={bookDoc} onClose={vi.fn()} />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: /Select Audio Folder/ }));
+
+      expect((await screen.findByRole('alert')).textContent).toMatch(/access to all files/);
+      expect(selectDirectory).not.toHaveBeenCalled();
+    });
   });
 
   it('offers Add Audio only for a pairing kept on this device', () => {

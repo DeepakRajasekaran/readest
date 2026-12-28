@@ -58,6 +58,7 @@ jobs:
           pnpm tauri android init
           pnpm tauri icon src-tauri/app-icon.png
           git checkout .
+          scripts/build-whisper-android.sh
 
           keystore="$RUNNER_TEMP/keystore.jks"
           if [ -n "$KEY_BASE64" ]; then

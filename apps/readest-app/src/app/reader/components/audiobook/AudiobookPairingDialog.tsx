@@ -72,7 +72,9 @@ import type {
   PairedAudiobook,
 } from '@/types/book';
 import { eventDispatcher } from '@/utils/event';
+import { isContentURI } from '@/utils/misc';
 import { getFilename } from '@/utils/path';
+import { requestStoragePermission } from '@/utils/permission';
 import AudiobookChapterPicker, { formatAudiobookTimecode } from './AudiobookChapterPicker';
 import StepProgress from './AudiobookStepProgress';
 import AudiobookTextSyncCard from './AudiobookTextSyncCard';
@@ -88,6 +90,10 @@ interface AudiobookPairingDialogProps {
 interface PreparedImportFile extends AudiobookImportFile {
   metadata: ParsedAudiobookFile;
   previewPath?: string;
+  /** Android only lends a picked file: what it was opened as won't be there later. */
+  isLent?: boolean;
+  /** The app's temporary copy of a lent file. */
+  tempPath?: string;
 }
 
 const selectedFileName = (selected: SelectedFile): string =>
@@ -115,6 +121,12 @@ const WizardActions = ({ children }: { children: ReactNode }) => (
     {children}
   </div>
 );
+
+/** The copy Android made of a picked file it only lends, if it is one. */
+const tempPathOf = (path: string, file: File): string | undefined => {
+  const realPath = nativeFilePath(file);
+  return isContentURI(path) && realPath !== path ? realPath : undefined;
+};
 
 const closeFiles = async (files: File[]) => {
   await Promise.allSettled(
@@ -144,6 +156,7 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
   const [association] = useState<PairedAudiobook | null>(initialAssociation);
   const [step, setStep] = useState<WizardStep>(association ? 'summary' : 'select');
   const [preparedFiles, setPreparedFiles] = useState<PreparedImportFile[]>([]);
+  const neededFilesRef = useRef<PreparedImportFile[]>([]);
   const [preparedAbs, setPreparedAbs] = useState<AbsPairingSource | null>(null);
   const [analysis, setAnalysis] = useState<AudiobookAnalysis | null>(null);
   const [rootFolder, setRootFolder] = useState<string | undefined>(undefined);
@@ -238,12 +251,20 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
     };
   }, [appService]);
 
-  useEffect(
-    () => () => {
-      void closeFiles(preparedFiles.map(({ file }) => file));
-    },
-    [preparedFiles],
-  );
+  useEffect(() => {
+    neededFilesRef.current = preparedFiles;
+    return () => {
+      neededFilesRef.current = [];
+      // By then a new order of the same files has said that it needs them.
+      void Promise.resolve().then(async () => {
+        const dropped = preparedFiles.filter((file) => !neededFilesRef.current.includes(file));
+        await closeFiles(dropped.map(({ file }) => file));
+        await Promise.allSettled(
+          dropped.map(({ tempPath }) => tempPath && appService?.deleteFile(tempPath, 'None')),
+        );
+      });
+    };
+  }, [preparedFiles, appService]);
 
   // The reader does not always have the library loaded (a deep link opens a
   // book directly), so read it from disk when the store is empty.
@@ -263,10 +284,12 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
   const persistAssociation = async (nextAssociation: PairedAudiobook | undefined) => {
     const current = getConfig(bookKey);
     if (!current) throw new Error(_('Book configuration is unavailable'));
-    const viewSettings = {
-      ...current.viewSettings,
-      ...(nextAssociation ? { ttsUseNarration: true } : {}),
+    // A narrator is heard at their own pace at first, not that of computer voices.
+    const narration = nextAssociation && {
+      ttsUseNarration: true,
+      ...(current.audiobook ? {} : { ttsRate: 1 }),
     };
+    const viewSettings = { ...current.viewSettings, ...narration };
     const updatedConfig = {
       ...current,
       audiobook: nextAssociation,
@@ -277,9 +300,7 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
     setConfig(bookKey, { audiobook: nextAssociation, viewSettings });
     const liveViewSettings = useReaderStore.getState().getViewSettings(bookKey);
     if (liveViewSettings && nextAssociation) {
-      useReaderStore
-        .getState()
-        .setViewSettings(bookKey, { ...liveViewSettings, ttsUseNarration: true });
+      useReaderStore.getState().setViewSettings(bookKey, { ...liveViewSettings, ...narration });
     }
   };
 
@@ -392,12 +413,15 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
         const file = fileByPath.get(track.path)!;
         const metadata = metadataByPath[track.path]!;
         const realPath = nativeFilePath(file) ?? (track.file ? undefined : track.path);
+        const tempPath = tempPathOf(track.path, file);
         return {
           file,
           metadata,
           relativePath: track.relativePath,
           ...(realPath ? { previewPath: realPath } : {}),
           ...(realPath && !appService.isIOSApp ? { sourcePath: realPath } : {}),
+          ...(isContentURI(track.path) ? { isLent: true } : {}),
+          ...(tempPath ? { tempPath } : {}),
         };
       });
       const chapters = nextFiles.flatMap(({ metadata }) => metadata.chapters);
@@ -445,6 +469,10 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
       setStep('review');
     } catch (cause) {
       await closeFiles(openedFiles);
+      for (const [path, file] of fileByPath) {
+        const tempPath = tempPathOf(path, file);
+        if (tempPath) await appService.deleteFile(tempPath, 'None').catch(() => {});
+      }
       setError(cause instanceof Error ? cause.message : _('Failed to read audiobook files.'));
     } finally {
       setBusyMessage('');
@@ -474,6 +502,12 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
     setError('');
     try {
       if (appService.appPlatform === 'tauri') {
+        if (appService.isAndroidApp && !(await requestStoragePermission())) {
+          setError(
+            _('Allow Readest access to all files, then select the folder again. Or select files.'),
+          );
+          return;
+        }
         const pickedPath = await appService.selectDirectory('read');
         if (!pickedPath) return;
         setBusyMessage(_('Scanning audiobook folder…'));
@@ -702,7 +736,7 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
           association ?? undefined,
           persistAssociation,
           {
-            storageMode,
+            storageMode: preparedFiles.some(({ isLent }) => isLent) ? 'copied' : storageMode,
             rootFolder,
             layoutKind: analysis?.layoutKind,
             sidecars: preparedSidecars,
@@ -922,7 +956,9 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
           <span>
             <span className='block font-medium'>{_('Link files in place')}</span>
             <span className='text-neutral-content text-[0.85em]'>
-              {_('Avoids duplicating large audiobooks inside Readest storage.')}
+              {appService.isAndroidApp
+                ? _('For a folder. Files selected one by one are copied into Readest.')
+                : _('Avoids duplicating large audiobooks inside Readest storage.')}
             </span>
           </span>
           <input
@@ -1327,7 +1363,8 @@ const AudiobookPairingDialog = ({ bookKey, bookDoc, onClose }: AudiobookPairingD
       isOpen
       dismissible={!busy}
       title={association ? _('Manage Audiobook') : _('Pair Audiobook')}
-      onClose={onClose}
+      // Android's Back asks for this whether the dialog is dismissible or not.
+      onClose={() => !busy && onClose()}
       boxClassName='sm:h-[80%] sm:min-w-[620px] sm:max-w-[720px]'
       contentClassName='px-6! sm:px-8!'
       useOverlayScroll

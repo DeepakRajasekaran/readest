@@ -222,6 +222,15 @@ pub struct PlayoutPositionResponse {
     pub received_bytes: Option<i64>,
 }
 
+#[cfg(target_os = "android")]
+#[derive(Debug, Serialize)]
+pub struct CutAudioSpanRequest {
+    pub path: std::path::PathBuf,
+    pub begin: f64,
+    pub end: f64,
+    pub wav: std::path::PathBuf,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

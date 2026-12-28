@@ -1,12 +1,13 @@
-//! Transcribes parts of an audiobook on this computer: `ffmpeg` cuts a span out
-//! of the recording and whisper.cpp's `whisper-cli` writes down its words.
+//! Transcribes parts of an audiobook on this device: `ffmpeg`, or on Android the
+//! system's decoders, cut a span out of the recording and whisper.cpp's
+//! `whisper-cli` writes down its words.
 
 use crate::transfer_file::ensure_path_allowed;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager, Runtime};
 
 /// Formats `whisper-cli` opens by itself. `ffmpeg` is needed for the others.
 const WHISPER_FORMATS: [&str; 4] = ["wav", "mp3", "flac", "ogg"];
@@ -19,7 +20,34 @@ pub struct AudioTranscript {
     offset: f64,
 }
 
+/// Where Android puts the libraries of the app: the only place it may start a
+/// program from, so `whisper-cli` is packaged as one.
+#[cfg(any(target_os = "android", test))]
+fn library_dir(maps: &str) -> Option<PathBuf> {
+    maps.lines()
+        .filter_map(|line| line.find('/').map(|at| &line[at..]))
+        .find(|path| path.ends_with("/libreadestlib.so"))
+        .and_then(|path| Path::new(path).parent().map(Path::to_path_buf))
+}
+
+#[cfg(target_os = "android")]
+fn find_program(name: &str) -> Option<PathBuf> {
+    let dir = library_dir(&std::fs::read_to_string("/proc/self/maps").ok()?)?;
+    // Twice as fast on phones since about 2018, and no use on older ones.
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("fp16")
+        && std::arch::is_aarch64_feature_detected!("dotprod")
+    {
+        let fast = dir.join(format!("lib{name}-fp16.so"));
+        if fast.is_file() {
+            return Some(fast);
+        }
+    }
+    Some(dir.join(format!("lib{name}.so"))).filter(|path| path.is_file())
+}
+
 /// A program next to the app's own executable, else on `PATH`.
+#[cfg(not(target_os = "android"))]
 fn find_program(name: &str) -> Option<PathBuf> {
     let file_name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let beside_app = std::env::current_exe()
@@ -74,11 +102,24 @@ fn run(mut command: Command, name: &str) -> Result<(), String> {
 struct WorkDir(PathBuf);
 
 impl WorkDir {
-    fn create() -> Result<Self, String> {
+    fn create<R: Runtime>(app: &AppHandle<R>) -> Result<Self, String> {
+        // Not `std::env::temp_dir()`, which an Android app can't write to.
+        let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+        Self::create_in(&cache)
+    }
+
+    fn create_in(parent: &Path) -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("readest-whisper-{}-{id}", std::process::id()));
+        let own = format!("readest-whisper-{}-", std::process::id());
+        // Left by an app that was killed at work, which Android does a lot.
+        for entry in std::fs::read_dir(parent).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("readest-whisper-") && !name.starts_with(&own) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+        let path = parent.join(format!("{own}{id}"));
         std::fs::create_dir_all(&path).map_err(|e| format!("Failed to create temp dir: {e}"))?;
         Ok(Self(path))
     }
@@ -90,7 +131,33 @@ impl Drop for WorkDir {
     }
 }
 
-fn cut_to_wav(audio: &Path, begin: f64, end: f64, wav: &Path) -> Result<(), String> {
+#[cfg(target_os = "android")]
+fn cut_to_wav<R: Runtime>(
+    app: &AppHandle<R>,
+    audio: &Path,
+    begin: f64,
+    end: f64,
+    wav: &Path,
+) -> Result<(), String> {
+    use tauri_plugin_native_tts::{CutAudioSpanRequest, NativeTtsExt};
+    app.native_tts()
+        .cut_audio_span(CutAudioSpanRequest {
+            path: audio.to_path_buf(),
+            begin: begin.max(0.0),
+            end,
+            wav: wav.to_path_buf(),
+        })
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "android"))]
+fn cut_to_wav<R: Runtime>(
+    _app: &AppHandle<R>,
+    audio: &Path,
+    begin: f64,
+    end: f64,
+    wav: &Path,
+) -> Result<(), String> {
     let ffmpeg = find_program("ffmpeg")
         .ok_or_else(|| "ffmpeg is needed to read this audio format.".to_string())?;
     let mut cmd = command(&ffmpeg);
@@ -105,7 +172,14 @@ fn cut_to_wav(audio: &Path, begin: f64, end: f64, wav: &Path) -> Result<(), Stri
     run(cmd, "ffmpeg")
 }
 
-fn transcribe(
+/// Whether a WAV is a header and no more: a file can be shorter than it says.
+/// whisper-cli fails on one.
+fn is_empty_wav(wav: &Path) -> bool {
+    std::fs::metadata(wav).is_ok_and(|meta| meta.len() < 200)
+}
+
+fn transcribe<R: Runtime>(
+    app: &AppHandle<R>,
     whisper: &Path,
     model: &Path,
     audio: &Path,
@@ -113,7 +187,7 @@ fn transcribe(
     end: f64,
     language: &str,
 ) -> Result<AudioTranscript, String> {
-    let dir = WorkDir::create()?;
+    let dir = WorkDir::create(app)?;
     let wav = dir.0.join("audio.wav");
     let transcript = dir.0.join("transcript");
     let threads = std::thread::available_parallelism()
@@ -132,7 +206,13 @@ fn transcribe(
         .arg("-of")
         .arg(&transcript);
 
-    let offset = match cut_to_wav(audio, begin, end, &wav) {
+    let offset = match cut_to_wav(app, audio, begin, end, &wav) {
+        Ok(()) if is_empty_wav(&wav) => {
+            return Ok(AudioTranscript {
+                json: r#"{"transcription":[]}"#.to_string(),
+                offset: begin.max(0.0),
+            });
+        }
         Ok(()) => {
             cmd.arg("-f").arg(&wav);
             begin.max(0.0)
@@ -174,7 +254,7 @@ pub fn whisper_available(binary_path: Option<String>) -> bool {
 
 /// Transcribes `[clip_begin, clip_end]` of an audio file, one word per entry.
 #[tauri::command]
-pub async fn align_audio_chapter_local<R: tauri::Runtime>(
+pub async fn align_audio_chapter_local<R: Runtime>(
     app: AppHandle<R>,
     audio_path: String,
     clip_begin: f64,
@@ -193,7 +273,9 @@ pub async fn align_audio_chapter_local<R: tauri::Runtime>(
         .filter(|language| !language.trim().is_empty())
         .unwrap_or_else(|| "auto".to_string());
     tauri::async_runtime::spawn_blocking(move || {
-        transcribe(&whisper, &model, &audio, clip_begin, clip_end, &language)
+        transcribe(
+            &app, &whisper, &model, &audio, clip_begin, clip_end, &language,
+        )
     })
     .await
     .map_err(|e| format!("join error: {e}"))?
@@ -202,7 +284,7 @@ pub async fn align_audio_chapter_local<R: tauri::Runtime>(
 /// Cuts `[clip_begin, clip_end]` out of an audio file as WAV, for a Whisper
 /// server: a whole audiobook is more than one takes.
 #[tauri::command]
-pub async fn cut_audio_span<R: tauri::Runtime>(
+pub async fn cut_audio_span<R: Runtime>(
     app: AppHandle<R>,
     audio_path: String,
     clip_begin: f64,
@@ -210,9 +292,9 @@ pub async fn cut_audio_span<R: tauri::Runtime>(
 ) -> Result<tauri::ipc::Response, String> {
     let audio = ensure_path_allowed(&app, &audio_path).map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
-        let dir = WorkDir::create()?;
+        let dir = WorkDir::create(&app)?;
         let wav = dir.0.join("audio.wav");
-        cut_to_wav(&audio, clip_begin, clip_end, &wav)?;
+        cut_to_wav(&app, &audio, clip_begin, clip_end, &wav)?;
         std::fs::read(&wav)
             .map(tauri::ipc::Response::new)
             .map_err(|e| format!("Failed to read the audio: {e}"))
@@ -226,17 +308,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_wav_of_only_a_header_is_empty() {
+        let wav = std::env::temp_dir().join(format!("readest-empty-{}.wav", std::process::id()));
+        for (bytes, empty) in [(44, true), (78, true), (44 + 3200, false)] {
+            std::fs::write(&wav, vec![0; bytes]).unwrap();
+            assert_eq!(is_empty_wav(&wav), empty, "{bytes} bytes");
+        }
+        std::fs::remove_file(&wav).unwrap();
+    }
+
+    #[test]
     fn a_configured_program_that_is_not_there_is_not_found() {
         assert!(find_whisper(Some("/nowhere/whisper-cli".into())).is_none());
         assert!(find_program("no-such-program-anywhere").is_none());
     }
 
     #[test]
+    fn the_library_dir_is_where_the_app_was_loaded_from() {
+        let maps = "7a10-7a20 r-xp 00000000 fe:00 12   /system/lib64/libc.so\n\
+                    7b10-7b20 r-xp 00000000 fe:00 34   /data/app/~~x==/com.app-y==/lib/arm64/libreadestlib.so\n";
+        assert_eq!(
+            library_dir(maps),
+            Some(PathBuf::from("/data/app/~~x==/com.app-y==/lib/arm64"))
+        );
+        assert_eq!(library_dir("7a10-7a20 rw-p 0 00:00 0 [heap]"), None);
+    }
+
+    #[test]
     fn the_work_dir_is_removed_when_done() {
-        let dir = WorkDir::create().unwrap();
-        let path = dir.0.clone();
-        assert!(path.is_dir());
-        drop(dir);
+        let parent = std::env::temp_dir().join(format!("readest-test-{}", std::process::id()));
+        let left_behind = parent.join("readest-whisper-0-3");
+        std::fs::create_dir_all(&left_behind).unwrap();
+        let first = WorkDir::create_in(&parent).unwrap();
+        let second = WorkDir::create_in(&parent).unwrap();
+        assert!(!left_behind.exists());
+        assert!(first.0.is_dir() && second.0.is_dir());
+        let path = first.0.clone();
+        drop(first);
         assert!(!path.exists());
+        std::fs::remove_dir_all(&parent).unwrap();
     }
 }

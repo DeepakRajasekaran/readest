@@ -32,8 +32,9 @@ export type Transcriber = (
 
 const CONFIG_KEY = 'readest-audiobook-transcription';
 
-const canTranscribeLocally = (appService: AppService): boolean =>
-  appService.appPlatform === 'tauri' && !appService.isMobileApp;
+/** iOS lets an app start no other program, so whisper-cli can't run there. */
+export const canTranscribeLocally = (appService: AppService): boolean =>
+  appService.appPlatform === 'tauri' && !appService.isIOSApp;
 
 export const loadTranscriptionConfig = (appService: AppService): TranscriptionConfig => {
   const fallback: TranscriptionConfig = {
@@ -50,7 +51,7 @@ export const loadTranscriptionConfig = (appService: AppService): TranscriptionCo
 export const saveTranscriptionConfig = (config: TranscriptionConfig): void =>
   localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
 
-// ── On this computer ────────────────────────────────────────────────
+// ── On this device ──────────────────────────────────────────────────
 
 // The smallest model gets enough words right to find them in the book, and is
 // several times faster than the next one.
@@ -59,7 +60,7 @@ const MODEL_PATH = `whisper/${MODEL_FILE}`;
 const MODEL_URL = `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${MODEL_FILE}`;
 const MODEL_BYTES = 77_691_713;
 
-/** What still has to be there before audio can be transcribed on this computer. */
+/** What still has to be there before audio can be transcribed on this device. */
 export const getMissingLocalPart = async (
   appService: AppService,
   config: TranscriptionConfig,
@@ -96,7 +97,7 @@ const downloadModel = async (
 
 let modelDownload: Promise<void> | null = null;
 
-/** Downloads the speech model the first time audio is transcribed on this computer. */
+/** Downloads the speech model the first time audio is transcribed on this device. */
 export const ensureModel = async (
   appService: AppService,
   config: TranscriptionConfig,
@@ -168,7 +169,7 @@ const encodeMonoWav = (samples: Float32Array): Blob => {
   return new Blob([view], { type: 'audio/wav' });
 };
 
-// ponytail: without ffmpeg the whole file is decoded in memory, so a phone or a
+// ponytail: without ffmpeg the whole file is decoded in memory, so an iPhone or a
 // browser takes chapter files but not a ten-hour one; decode in parts if needed.
 const MAX_DECODED_SECONDS = 2 * 3600;
 

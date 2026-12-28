@@ -133,6 +133,75 @@ describe('audiobook auto-matcher', () => {
     expect(result.confidenceByEbookId['c3']).toBe('high');
   });
 
+  test('finds the chapters past the front matter by numbers in file names', () => {
+    // A LibriVox recording and the Gutenberg ebook, whose license comes last.
+    const labels = [
+      'Alice’s Adventures in Wonderland',
+      'THE MILLENNIUM FULCRUM EDITION 3.0',
+      'Contents',
+      'CHAPTER I. Down the Rabbit-Hole',
+      'CHAPTER II. The Pool of Tears',
+      'CHAPTER III. A Caucus-Race and a Long Tale',
+      'CHAPTER IV. The Rabbit Sends in a Little Bill',
+      'THE FULL PROJECT GUTENBERG LICENSE',
+    ];
+    const ebook = labels.map((label, i) => ({ id: `e${i}`, label, href: `${i}.xhtml` }));
+    const audio = [1, 2, 3, 4].map((n) => ({
+      id: `a${n}`,
+      fileId: `f${n}`,
+      label: `wonderland_ch_0${n}`,
+      start: 0,
+      end: 700,
+    }));
+    const { mappings, confidenceByEbookId } = autoMatchAudiobookChapters(ebook, audio, {
+      bookTitle: 'Alice’s Adventures in Wonderland',
+    });
+    expect(mappings).toEqual([
+      { ebookChapterId: 'e3', audioChapterId: 'a1' },
+      { ebookChapterId: 'e4', audioChapterId: 'a2' },
+      { ebookChapterId: 'e5', audioChapterId: 'a3' },
+      { ebookChapterId: 'e6', audioChapterId: 'a4' },
+    ]);
+    expect(confidenceByEbookId['e3']).toBe('high');
+  });
+
+  test('keeps the title that follows a dot', () => {
+    expect(normalizeChapterTitle('CHAPTER I. Down the Rabbit-Hole')).toBe('down the rabbit hole');
+    expect(normalizeChapterTitle('01. Down the Rabbit-Hole.mp3')).toBe('down the rabbit hole');
+    expect(extractChapterNumber('Ch-07 Mad Tea Party.mp3')).toBe(7);
+    expect(extractChapterNumber('Research 3')).toBeNull();
+  });
+
+  test.each([
+    [
+      'tracks that hold a number and no more',
+      ['Cover', 'Contents', 'Chapter 1', 'Chapter 2', 'Chapter 3', 'Chapter 4'],
+      ['Track 01', 'Track 02', 'Track 03', 'Track 04'],
+      [null, null, 0, 1, 2, 3],
+    ],
+    [
+      'recordings that count from 1 again in each part',
+      ['Chapter 1', 'Chapter 2', 'Chapter 3', 'Chapter 4', 'Chapter 5', 'Chapter 6'],
+      ['Chapter 1', 'Chapter 2', 'Chapter 3', 'Chapter 1', 'Chapter 2', 'Chapter 3'],
+      [0, 1, 2, 3, 4, 5],
+    ],
+  ])('matches %s', (_, ebookLabels, audioLabels, expected) => {
+    const { mappings } = autoMatchAudiobookChapters(
+      ebookLabels.map((label, i) => ({ id: `e${i}`, label, href: `${i}.xhtml` })),
+      audioLabels.map((label, i) => ({ id: `a${i}`, fileId: `f${i}`, label, start: 0, end: 700 })),
+    );
+    const audioOf = new Map(mappings.map((m) => [m.ebookChapterId, m.audioChapterId]));
+    expect(ebookLabels.map((_, i) => audioOf.get(`e${i}`) ?? null)).toEqual(
+      expected.map((i) => (i === null ? null : `a${i}`)),
+    );
+  });
+
+  test('takes the chapter over the part it is in', () => {
+    expect(extractChapterNumber('part1_ch05.mp3')).toBe(5);
+    expect(extractChapterNumber('Section 1 Chapter 12')).toBe(12);
+    expect(extractChapterNumber('Part 2')).toBe(2);
+  });
+
   test('falls back to spine sections when book TOC is empty', () => {
     const sections = collectAudiobookTextChaptersWithFallback({
       toc: [],

@@ -170,3 +170,14 @@ impl<R: Runtime> NativeTts<R> {
             .map_err(Into::into)
     }
 }
+
+#[cfg(target_os = "android")]
+impl<R: Runtime> NativeTts<R> {
+    /// Writes a span of an audio file as 16 kHz mono WAV, with the phone's own
+    /// decoders. Only for the app's Rust side, which checks the paths.
+    pub fn cut_audio_span(&self, payload: CutAudioSpanRequest) -> crate::Result<()> {
+        self.0
+            .run_mobile_plugin("cut_audio_span", payload)
+            .map_err(Into::into)
+    }
+}

@@ -1,7 +1,7 @@
 import type { BookDoc } from '@/libs/document';
 import type { AudiobookChapter, AudiobookChapterMapping } from '@/types/book';
 import { getBaseFilename } from '@/utils/path';
-import { parseFlexibleNumber } from './analyzer';
+import { AUDIO_EXTENSIONS, parseFlexibleNumber } from './analyzer';
 import {
   type AudiobookTextChapter,
   buildSequentialAudiobookMappings,
@@ -21,7 +21,7 @@ const CHAPTER_LABEL_PREFIX_RE =
   /^(?:\d+[\s._-]*)+|(?:^(?:book|part|vol(?:ume)?|disc|disk|cd|track|episode|ep|chapter|chap|ch|section|sec)\.?\s*(?:[ivxlcdm]+|\d+)?[\s.:_-]*)/i;
 
 const CHAPTER_NUMBER_RE =
-  /\b(?:chapter|chap|ch|part|section|track|episode|ep)\.?\s*([ivxlcdm]+|\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/i;
+  /\b(chapter|chap|ch|part|section|track|episode|ep)\.?\s*([ivxlcdm]+|\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/gi;
 
 const LEADING_NUMBER_RE = /^\s*(\d{1,4})\b/;
 
@@ -46,8 +46,16 @@ export const collectAudiobookTextChaptersWithFallback = (
   });
 };
 
+/** A label without the extension of a file it is named after. A title can hold dots of its own. */
+const stemOf = (label: string): string => {
+  const extension = /\.(\w+)$/.exec(label)?.[1]?.toLowerCase() ?? '';
+  return AUDIO_EXTENSIONS.has(extension) || /^x?html?$/.test(extension)
+    ? getBaseFilename(label)
+    : label;
+};
+
 export const normalizeChapterTitle = (raw: string, bookTitle?: string): string => {
-  let value = getBaseFilename(raw).replace(/[_]+/g, ' ').trim();
+  let value = stemOf(raw).replace(/[_]+/g, ' ').trim();
   if (bookTitle) {
     const trimmedBook = bookTitle.trim();
     if (trimmedBook.length >= 4 && value.toLowerCase().startsWith(trimmedBook.toLowerCase())) {
@@ -67,13 +75,24 @@ export const normalizeChapterTitle = (raw: string, bookTitle?: string): string =
     .trim();
 };
 
+/** The number after "Chapter", "ch_", "Part" and the like, and whether it counts chapters. */
+const extractNamedNumber = (raw: string): { num: number; isChapter: boolean } | null => {
+  const text = stemOf(raw)
+    .replace(/_+/g, ' ')
+    .replace(/-(?=\d)/g, ' ');
+  const all = [...text.matchAll(CHAPTER_NUMBER_RE)].map(([, word, number]) => ({
+    num: parseFlexibleNumber(number!),
+    isChapter: /^ch/i.test(word!),
+  }));
+  // "Part 1 Chapter 5" is chapter 5.
+  const { num, isChapter } = all.find((named) => named.isChapter) ?? all[0] ?? { num: null };
+  return num === null ? null : { num, isChapter: !!isChapter };
+};
+
 export const extractChapterNumber = (raw: string): number | null => {
-  const stem = getBaseFilename(raw);
-  const explicit = CHAPTER_NUMBER_RE.exec(stem);
-  if (explicit) {
-    const num = parseFlexibleNumber(explicit[1]!);
-    if (num !== null) return num;
-  }
+  const named = extractNamedNumber(raw);
+  if (named) return named.num;
+  const stem = stemOf(raw);
   const leading = LEADING_NUMBER_RE.exec(stem);
   if (leading) {
     const num = Number.parseInt(leading[1]!, 10);
@@ -141,8 +160,16 @@ const scorePair = (
   }
 
   if (eNum !== null && aNum !== null) {
-    if (eNum === aNum) score = Math.max(score, Math.min(1, score + 0.55));
-    else if (!eNorm || !aNorm) score *= 0.2;
+    if (eNum === aNum) {
+      score = Math.min(1, score + 0.55);
+      // The file name may say no more than that: enough, if both count chapters.
+      if (
+        extractNamedNumber(ebook.label)?.isChapter &&
+        extractNamedNumber(audio.label)?.isChapter
+      ) {
+        score = Math.max(score, 0.85);
+      }
+    } else if (!eNorm || !aNorm) score *= 0.2;
   }
 
   return Math.min(1, score);
@@ -353,7 +380,8 @@ export const autoMatchAudiobookChapters = (
       const skipA = dp[i]![j - 1]!;
       const rawScore = scoreMatrix[i - 1]![j - 1]!;
       const match = dp[i - 1]![j - 1]! + (rawScore >= strongThreshold ? rawScore : 0);
-      if (match >= skipE && match >= skipA && rawScore >= strongThreshold) {
+      // Of recordings that match equally well, the first: numbers can start again in each part.
+      if (match >= skipE && match > skipA && rawScore >= strongThreshold) {
         dp[i]![j] = match;
         choice[i]![j] = 1;
       } else if (skipE >= skipA) {

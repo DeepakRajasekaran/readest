@@ -7,7 +7,11 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => h.hasProgram)
 vi.mock('@tauri-apps/plugin-http', () => ({ fetch: vi.fn() }));
 vi.mock('@/utils/transfer', () => ({ tauriDownload: h.download }));
 
-import { createTranscriber, ensureModel } from '@/services/audiobook/align/transcribe';
+import {
+  createTranscriber,
+  ensureModel,
+  loadTranscriptionConfig,
+} from '@/services/audiobook/align/transcribe';
 
 const appService = {
   appPlatform: 'tauri',
@@ -42,6 +46,16 @@ describe('the speech model', () => {
     ]);
     await ensureModel(appService, { mode: 'local' }, onProgress);
     expect(h.download).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs on an Android phone too, without being set up', async () => {
+    const phone = { ...appService, isMobileApp: true, isAndroidApp: true } as AppService;
+    const config = loadTranscriptionConfig(phone);
+    expect(config.mode).toBe('local');
+    expect(await createTranscriber(phone, config, 'en')).not.toBeNull();
+
+    const iPhone = { ...appService, isMobileApp: true, isIOSApp: true } as AppService;
+    expect(loadTranscriptionConfig(iPhone).mode).toBe('off');
   });
 
   it('is not needed with a server', async () => {

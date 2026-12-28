@@ -18,6 +18,9 @@ val tauriProperties = Properties().apply {
 android {
     compileSdk = 36
     namespace = "com.bilingify.readest"
+    // Unpacks the libraries on install: whisper-cli among them
+    // (scripts/build-whisper-android.sh) can only be started from a file.
+    packaging.jniLibs.useLegacyPackaging = true
     if (project.findProperty("penFlavor") == "booxPen") {
         // The BOOX Pen SDK and its mmkv dependency both bundle libc++_shared.
         packaging.jniLibs.pickFirsts.add("lib/*/libc++_shared.so")

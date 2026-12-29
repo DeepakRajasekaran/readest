@@ -1,4 +1,4 @@
-import type { IChapter } from 'music-metadata';
+import type { IAudioMetadata, IChapter } from 'music-metadata';
 
 import type { AudiobookChapter } from '@/types/book';
 import { getBaseFilename } from '@/utils/path';
@@ -67,19 +67,37 @@ export const buildAudiobookChapters = (
   ];
 };
 
+const MP3_SAMPLE_BYTES = 16 * 1024;
+
+const readMetadata = async (file: File): Promise<IAudioMetadata> => {
+  // Keep the parser's sizeable codec graph out of the reader's initial chunk;
+  // it is only needed after the user opens the pairing wizard and picks audio.
+  const { parseBlob } = await import('music-metadata');
+  const read = (audio: Blob, duration: boolean) =>
+    parseBlob(audio, { duration, includeChapters: true, skipCovers: true });
+
+  if (/\.mp3$/i.test(file.name)) {
+    // Many don't say how long they are. Counting the frames of one takes a phone
+    // seconds; at a constant bitrate the size tells as much. The first frames are
+    // alike in the silence before the voice too, so look at some in the middle.
+    const metadata = await read(file, false);
+    const middle = Math.floor(file.size / 2);
+    const sample = await file.slice(middle, middle + MP3_SAMPLE_BYTES).arrayBuffer();
+    const { format } = await read(new Blob([sample], { type: 'audio/mpeg' }), false);
+    const { codecProfile, bitrate } = metadata.format;
+    if (codecProfile === 'CBR' && format.codecProfile === 'CBR' && format.bitrate === bitrate) {
+      return metadata;
+    }
+  }
+  return read(file, true);
+};
+
 export const parseAudiobookFile = async (
   file: File,
   fileId: string,
   chapterFolder?: string,
 ): Promise<ParsedAudiobookFile> => {
-  // Keep the parser's sizeable codec graph out of the reader's initial chunk;
-  // it is only needed after the user opens the pairing wizard and picks audio.
-  const { parseBlob } = await import('music-metadata');
-  const metadata = await parseBlob(file, {
-    duration: true,
-    includeChapters: true,
-    skipCovers: true,
-  });
+  const metadata = await readMetadata(file);
   const duration = metadata.format.duration ?? 0;
   if (!Number.isFinite(duration) || duration <= 0) {
     throw new Error(`Could not determine the duration of ${file.name}`);

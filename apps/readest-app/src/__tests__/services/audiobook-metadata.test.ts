@@ -212,3 +212,34 @@ describe('parseAudiobookFile chapter integration', () => {
     });
   }
 });
+
+describe('parseAudiobookFile with an MP3 that does not say how long it is', () => {
+  // 24 ms of mono at 48 kHz, by bitrate.
+  const frame = (bitrate: 32 | 64 | 128) => {
+    const bytes = new Uint8Array(bitrate * 3);
+    bytes.set([0xff, 0xfb, ({ 32: 1, 64: 5, 128: 9 }[bitrate] << 4) | 4, 0xc4]);
+    return bytes;
+  };
+  const parse = async (frames: Uint8Array<ArrayBuffer>[]) => {
+    const { parseBlob: actual } =
+      await vi.importActual<typeof import('music-metadata')>('music-metadata');
+    vi.mocked(parseBlob).mockImplementation(actual);
+    const file = new File(frames, 'Chapter 1.mp3', { type: 'audio/mpeg' });
+    const slice = vi.spyOn(file, 'slice');
+    const { duration } = await parseAudiobookFile(file, 'audio-0');
+    return { duration, reads: slice.mock.calls.length };
+  };
+
+  it('goes by its size', async () => {
+    const { duration, reads } = await parse(Array(5_000).fill(frame(64)));
+    expect(duration).toBeCloseTo(120, 3);
+    // Its frames aren't read one by one.
+    expect(reads).toBeLessThan(50);
+  });
+
+  it('counts its frames when only the silence at its start has a constant bitrate', async () => {
+    const speech = Array.from({ length: 4_000 }, (_, i) => frame(i % 2 ? 64 : 128));
+    const { duration } = await parse([...Array(100).fill(frame(32)), ...speech]);
+    expect(duration).toBeCloseTo(4_100 * 0.024, 3);
+  });
+});

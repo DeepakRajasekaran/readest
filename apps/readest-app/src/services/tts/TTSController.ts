@@ -198,6 +198,12 @@ const SERVER_PROBLEMS: (OverlayProblem | null)[] = [
   'not-loaded',
 ];
 
+// So many lines take a few minutes to read.
+const READ_NEXT_PARS = 40;
+// Longer than it takes to go on by new timings, and short of what the narration
+// client seeks for.
+const LINE_ENDS_SEC = 0.2;
+
 // An engine that does not answer in time (a server that never replies, a
 // voice list that never loads) is unavailable for this session: one stuck
 // engine must not hold up the others, the player sheet, or the next start.
@@ -349,7 +355,7 @@ export class TTSController extends EventTarget {
   #manifestOrdinals: number[] = [];
   #manifestTexts: string[] = [];
   #currentSentenceIndex: number = -1;
-  #seekByQueue: Promise<void> = Promise.resolve();
+  #moveQueue: Promise<void> = Promise.resolve();
   // Set while an utterance has been handed to the client but no audio has been
   // heard from it yet — synthesis, network, decode, or a recording still
   // loading. The first event the speak() iterator yields IS the first audible
@@ -677,7 +683,9 @@ export class TTSController extends EventTarget {
     let newTts: ViewTTS;
     let narration: MediaOverlaySection | null = null;
     if (this.narrationActive) {
-      narration = await this.#loadNarrationSection(view, sectionIndex, doc);
+      // By the times it plays by, also when newer ones came.
+      const played = this.#ttsTextSectionIndex === sectionIndex ? this.#mediaOverlaySection : null;
+      narration = await this.#loadNarrationSection(view, sectionIndex, doc, played);
     }
     if (narration) {
       newTts = new MediaOverlayTTS(doc, narration, this.#getHighlighter());
@@ -1108,12 +1116,13 @@ export class TTSController extends EventTarget {
     view: FoliateView,
     sectionIndex: number,
     doc: Document,
+    timedAs?: MediaOverlaySection | null,
   ): Promise<MediaOverlaySection | null> {
     const lang = this.ttsLang || view.language?.canonical || 'en';
     if (this.#usesPairedAudiobook(view.book) && this.#pairedAudiobook) {
       const ref = this.#pairedAudiobook.alignments?.[getSectionKey(view.book, sectionIndex)];
-      let alignment: import('@/services/audiobook/sidecars/types').AlignmentFile | null = null;
-      if (ref && this.appService) {
+      let alignment = timedAs?.alignment ?? null;
+      if (!timedAs && ref && this.appService) {
         const { loadSectionAlignment } = await import('@/services/audiobook/align/alignmentStore');
         alignment = await loadSectionAlignment(this.appService, ref);
       }
@@ -1453,15 +1462,7 @@ export class TTSController extends EventTarget {
     if (this.narrationActive) {
       const narration = await this.#loadNarrationSection(this.view, sectionIndex, doc);
       if (narration) {
-        this.#mediaOverlaySection = narration;
-        // One asked for while this loaded was made of the outgoing section's clips.
-        this.#sectionTimeline = null;
-        this.#timelineSectionIndex = -1;
-        this.ttsMediaOverlayClient.setSection(narration);
-        this.#ttsGranularity = 'sentence';
-        this.#tts = new MediaOverlayTTS(doc, narration, this.#getHighlighter());
-        this.view.tts = this.#tts;
-        this.#ttsTextSectionIndex = sectionIndex;
+        this.#setNarration(narration, doc, sectionIndex);
         console.log(`[TTS] Initialized narration for section ${sectionIndex}`);
         return true;
       }
@@ -1490,6 +1491,19 @@ export class TTSController extends EventTarget {
     console.log(`[TTS] Initialized TTS for section ${sectionIndex}`);
 
     return true;
+  }
+
+  #setNarration(narration: MediaOverlaySection, doc: Document, sectionIndex: number): void {
+    this.#mediaOverlaySection = narration;
+    // What was made of the clips before.
+    this.#sectionTimeline = null;
+    this.#timelineSectionIndex = -1;
+    this.#currentSentenceIndex = -1;
+    this.ttsMediaOverlayClient.setSection(narration);
+    this.#ttsGranularity = 'sentence';
+    this.#tts = new MediaOverlayTTS(doc, narration, this.#getHighlighter());
+    this.view.tts = this.#tts;
+    this.#ttsTextSectionIndex = sectionIndex;
   }
 
   // Rebuild the current section's mark source after switching between the
@@ -2222,8 +2236,12 @@ export class TTSController extends EventTarget {
   // Skips run one after another: a tap before the previous seek has landed
   // starts from where that seek went, not from the old position.
   seekBy(seconds: number): Promise<void> {
-    const run = this.#seekByQueue.then(() => this.#seekBy(seconds));
-    this.#seekByQueue = run.catch(() => undefined);
+    return this.#moveInTurn(() => this.#seekBy(seconds));
+  }
+
+  #moveInTurn(move: () => Promise<void>): Promise<void> {
+    const run = this.#moveQueue.then(move);
+    this.#moveQueue = run.catch(() => undefined);
     return run;
   }
 
@@ -2330,25 +2348,78 @@ export class TTSController extends EventTarget {
     await this.#startSectionAt(target.audioHref, target.chapter.start, isPlaying);
   }
 
-  // The text of a paired audiobook is timed while it plays. Once the chapter
-  // playing is, go on from the same moment sentence by sentence.
-  async updatePairedAudiobook(association: PairedAudiobook): Promise<void> {
+  // Where a recording plays, or will play on.
+  getRecordingPosition(): { audioHref: string; seconds: number } | null {
+    return this.narrationActive ? this.#narrationPosition() : null;
+  }
+
+  // The text of a paired audiobook is timed while it plays. Once more is known
+  // of what is read now, go on from the same moment by the new timings.
+  updatePairedAudiobook(association: PairedAudiobook): Promise<void> {
+    return this.#moveInTurn(() => this.#updatePairedAudiobook(association));
+  }
+
+  async #updatePairedAudiobook(association: PairedAudiobook): Promise<void> {
+    const { book } = this.view;
     this.#pairedAudiobook = association;
-    const isPlaying = this.state === 'playing';
-    if (this.#narratedSection?.textTiming !== 'approximate' || this.state === 'stopped') return;
+    const narrated = this.#narratedSection;
+    if (!narrated || this.state === 'stopped') return;
     await this.ensureTimeline();
     const position = this.#narrationPosition();
     if (!position) return;
-    const { audioHref, seconds } = position;
     // The guess the chapter was played by can have been in another one.
-    const sectionIndex = narratedSectionAt(this.view.book, association, audioHref, seconds);
+    const { audioHref, seconds } = position;
+    const sectionIndex = narratedSectionAt(book, association, audioHref, seconds);
     if (sectionIndex < 0) return;
-    if (!association.alignments?.[getSectionKey(this.view.book, sectionIndex)]) return;
+    const alignment = association.alignments?.[getSectionKey(book, sectionIndex)];
+    if (!alignment) return;
+    if (narrated.textTiming === 'exact') {
+      // Until the whole chapter was listened to, what is read next is enough.
+      const next = Math.max(this.#currentSentenceIndex, 0);
+      const { pars } = narrated;
+      const wanted = alignment.estimate ? pars.slice(next, next + READ_NEXT_PARS) : pars;
+      if (!wanted.some(({ isGuess }) => isGuess)) return;
+    }
+    if (sectionIndex === this.#ttsSectionIndex) {
+      await this.#retimeSection(narrated);
+      return;
+    }
+    const isPlaying = this.state === 'playing';
     await this.stop(isPlaying);
     if (!isPlaying) this.state = 'forward-paused';
     this.#ttsSectionIndex = sectionIndex;
     await this.#rebuildTextSource();
     await this.#startSectionAt(audioHref, seconds, isPlaying);
+  }
+
+  // Put new timings in place of the ones the section is read by. A recording
+  // that sounds plays on through it.
+  async #retimeSection(narrated: MediaOverlaySection): Promise<void> {
+    const sectionIndex = this.#ttsSectionIndex;
+    const doc = this.#ttsDoc!;
+    const narration = await this.#loadNarrationSection(this.view, sectionIndex, doc);
+    // Stopped, or on its way into another section, meanwhile.
+    if (this.#narratedSection !== narrated || this.#ttsSectionIndex !== sectionIndex) return;
+    if (narration?.textTiming !== 'exact' || this.state === 'stopped') return;
+    const isPlaying = this.state === 'playing';
+    const sounding = isPlaying ? this.ttsMediaOverlayClient.getSoundingPosition() : null;
+    const position = this.#narrationPosition();
+    // A line about to end would be over before it is taken up.
+    const line = narration.pars.find(
+      ({ audioHref, clipEnd }) =>
+        audioHref === sounding?.audioHref && sounding.seconds < clipEnd - LINE_ENDS_SEC,
+    );
+    if (!position || (sounding && !line)) return;
+    await this.stop(isPlaying);
+    if (!isPlaying) this.state = 'forward-paused';
+    if (narration.sentences.length !== narrated.sentences.length) this.#ttsDocSheet++;
+    this.#setNarration(narration, doc, sectionIndex);
+    if (line) {
+      await this.ensureTimeline();
+      await this.#handleNavigationWithSSML(this.#getTts()?.from(line.range), true);
+    } else {
+      await this.#startSectionAt(position.audioHref, position.seconds, isPlaying);
+    }
   }
 
   async #startSectionAt(audioHref: string, fileSeconds: number, isPlaying: boolean): Promise<void> {

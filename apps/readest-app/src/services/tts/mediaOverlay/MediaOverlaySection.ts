@@ -7,6 +7,7 @@
 // text-to-audio alignment is needed anywhere.
 
 import type { BookDoc } from '@/libs/document';
+import type { AlignmentFile } from '@/services/audiobook/sidecars/types';
 import type { PairedAudiobookAbsSource, PairedAudiobookBookOrbitSource } from '@/types/book';
 import { expandRangeOverRuby } from '@/utils/ruby';
 import { getTextFromRange } from '@/utils/sel';
@@ -29,6 +30,9 @@ export interface NarrationPar {
   audioHref: string;
   clipBegin: number;
   clipEnd: number;
+  // Of a paired audiobook: nobody listened to this part yet, so its times are
+  // estimated from the parts around it.
+  isGuess?: true;
 }
 
 // What Read Aloud shows and saves as the sentence being read. Clips can time
@@ -322,6 +326,8 @@ export class MediaOverlaySection {
   readonly sentences: NarrationSentence[];
   readonly blocks: NarrationPar[][] = [];
   readonly textTiming: NarrationTextTiming;
+  // What the times of a paired audiobook's lines were taken from.
+  alignment?: AlignmentFile;
   #lang: string;
   #byMark: Map<string, NarrationPar>;
   #sentenceIndexes: number[];

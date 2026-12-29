@@ -19,6 +19,8 @@ export interface AlignedSectionSegment {
   audioHref: string;
   clipBegin: number;
   clipEnd: number;
+  /** Not heard yet: timed by its length, next to what was. */
+  isGuess?: true;
 }
 
 export interface AlignmentFile {
@@ -29,6 +31,8 @@ export interface AlignmentFile {
   /** Share of the section's words that were heard. */
   matchedRatio: number;
   spans: AudiobookAlignmentSpan[];
+  /** Where all of it is read by estimate, until it was heard from start to end. */
+  estimate?: AudiobookAlignmentSpan[];
   segments: AlignedSectionSegment[];
   updatedAt: number;
 }

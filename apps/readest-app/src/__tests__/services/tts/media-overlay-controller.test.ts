@@ -992,6 +992,181 @@ describe('paired audiobook transport', () => {
   });
 });
 
+describe('a paired audiobook and the reader', () => {
+  const audioHref = SUB_CHAPTER_AUDIOBOOK.files[0]!.path;
+
+  // Drives a recording whose clock the test moves.
+  const play = async ({
+    view = makeSubChapterView(),
+    audiobook = SUB_CHAPTER_AUDIOBOOK,
+    readFile = vi.fn(async () => ''),
+  } = {}) => {
+    const starts: number[] = [];
+    const audio = Object.assign(new EventTarget(), {
+      currentTime: 0,
+      paused: true,
+      play: async () => {
+        starts.push(audio.currentTime);
+        audio.paused = false;
+      },
+      pause: vi.fn(() => {
+        audio.paused = true;
+      }),
+    });
+    vi.stubGlobal('Audio', function () {
+      return audio;
+    });
+    const appService = {
+      openFile: vi.fn(async () => new File(['audio'], 'book.m4b')),
+      resolveFilePath: vi.fn(async () => '/books/book.m4b'),
+      readFile,
+    } as unknown as AppService;
+    const controller = new TTSController(appService, view);
+    controller.pairedAudiobook = audiobook;
+    await controller.init();
+    await controller.initViewTTS(0);
+    await controller.ensureTimeline();
+    await controller.start();
+    await vi.waitFor(() => expect(starts).toEqual([0]));
+    controller.onSectionChange = vi.fn();
+    return { controller, view, audio, starts };
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  describe('new timings of the chapter playing', () => {
+    const SENTENCES = ['One is read.', 'Two is not.', 'Three is read.', 'Four is read.'];
+    const timed = (times: ([number, number, 'guess'?] | null)[]) =>
+      times.flatMap((time, i) =>
+        time
+          ? {
+              text: SENTENCES[i]!,
+              audioHref,
+              clipBegin: time[0],
+              clipEnd: time[1],
+              ...(time[2] ? { isGuess: true } : {}),
+            }
+          : [],
+      );
+    const GUESSED = timed([
+      [0, 10],
+      [10, 20, 'guess'],
+      [20, 30, 'guess'],
+      [30, 45, 'guess'],
+    ]);
+    const HEARD = timed([[0, 10], null, [10, 26], [26, 45]]);
+
+    const withTimes = (updatedAt: number, isPartial: boolean): PairedAudiobook => ({
+      ...SUB_CHAPTER_AUDIOBOOK,
+      alignments: {
+        'chapter.xhtml': {
+          sectionKey: 'chapter.xhtml',
+          path: 'chapter.json',
+          source: 'whisper-local',
+          confidence: 1,
+          updatedAt,
+          spans: [{ audioHref, begin: 0, end: 45 }],
+          ...(isPartial ? { estimate: [{ audioHref, begin: 0, end: 45 }] } : {}),
+        },
+      },
+    });
+
+    const playTimed = async (segments = GUESSED, html = SENTENCES) => {
+      const file = { segments };
+      const view = makeSubChapterView();
+      const doc = makeDoc(html.map((text) => `<p>${text}</p>`).join(''));
+      view.book.sections[1]!.createDocument = async () => doc;
+      const readFile = vi.fn(async () => JSON.stringify({ schemaVersion: 1, ...file }));
+      const audiobook = withTimes(1, true);
+      const played = await play({ view, audiobook, readFile });
+      readFile.mockClear();
+      const lines: string[] = [];
+      played.controller.addEventListener('tts-speak-mark', (e) =>
+        lines.push((e as CustomEvent<{ text: string }>).detail.text),
+      );
+      return { ...played, file, readFile, lines };
+    };
+
+    test('are taken up without a gap while it plays', async () => {
+      const { controller, audio, starts, file, lines } = await playTimed();
+      audio.currentTime = 9;
+      const sheet = (await controller.getLyrics())!.sheet;
+      audio.pause.mockClear();
+
+      file.segments = HEARD;
+      audio.currentTime = 9.9;
+      await controller.updatePairedAudiobook(withTimes(2, false));
+      await vi.waitFor(() => expect(lines.at(-1)).toBe('Three is read.'));
+
+      // It neither stopped nor was sent anywhere.
+      expect(audio.pause).not.toHaveBeenCalled();
+      expect(audio.currentTime).toBe(9.9);
+      expect(starts.filter((at) => at !== 0 && at !== 9.9)).toEqual([]);
+      expect(controller.state).toBe('playing');
+      // The lines shown in the player change with them.
+      const lyrics = (await controller.getLyrics())!;
+      expect(lyrics.lines).toEqual(['One is read.', 'Three is read.', 'Four is read.']);
+      expect(lyrics.sheet).not.toBe(sheet);
+      expect(controller.getCurrentLyricIndex()).toBe(1);
+
+      // Reading goes on by them.
+      audio.currentTime = 26.1;
+      await vi.waitFor(() => expect(lines.at(-1)).toBe('Four is read.'));
+      expect(audio.currentTime).toBe(26.1);
+      await controller.shutdown();
+    });
+
+    test('hold a paused recording where it is', async () => {
+      const { controller, audio, file, lines } = await playTimed();
+      audio.currentTime = 9;
+      await controller.pause();
+
+      file.segments = timed([
+        [0, 5],
+        [5, 20],
+        [20, 30],
+        [30, 45],
+      ]);
+      await controller.updatePairedAudiobook(withTimes(2, false));
+      await settle();
+
+      expect(lines.at(-1)).toBe('Two is not.');
+      expect(audio.paused).toBe(true);
+      expect(controller.state).toBe('forward-paused');
+      expect(controller.getRecordingPosition()).toEqual({ audioHref, seconds: 9 });
+      await controller.shutdown();
+    });
+
+    test('wait while the lines read next are known, until the chapter is done', async () => {
+      const many = Array.from({ length: 60 }, (_, i) => `Sentence ${i} of the chapter.`);
+      const segments = many.map((text, i) => ({
+        text,
+        audioHref,
+        clipBegin: i * 0.75,
+        clipEnd: (i + 1) * 0.75,
+        ...(i > 50 ? { isGuess: true } : {}),
+      }));
+      const { controller, readFile } = await playTimed(segments, many);
+
+      await controller.updatePairedAudiobook(withTimes(2, true));
+      expect(readFile).not.toHaveBeenCalled();
+
+      await controller.updatePairedAudiobook(withTimes(3, false));
+      expect(readFile).toHaveBeenCalledOnce();
+      await controller.shutdown();
+    });
+
+    test('do not move the lines of a book that is opened again meanwhile', async () => {
+      const { controller, view, file } = await playTimed();
+      file.segments = HEARD;
+
+      await controller.attachView(view, { bookKey: 'hash-2' });
+
+      expect((await controller.getLyrics())!.lines).toEqual(SENTENCES);
+      await controller.shutdown();
+    });
+  });
+});
+
 describe('Media Overlays edge cases (#9381)', () => {
   test('startFromRange re-anchors a range from another document copy of the same section', async () => {
     const view = makeView([true]);

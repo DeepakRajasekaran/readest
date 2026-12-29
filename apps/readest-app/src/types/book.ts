@@ -916,8 +916,10 @@ export interface AudiobookAlignmentRef {
   confidence: number;
   updatedAt: number;
   linked?: boolean;
-  /** Where the section is read. */
+  /** Where the section is read, as far as it was heard. */
   spans: AudiobookAlignmentSpan[];
+  /** Where all of it is read by estimate, until it was heard from start to end. */
+  estimate?: AudiobookAlignmentSpan[];
 }
 
 /**

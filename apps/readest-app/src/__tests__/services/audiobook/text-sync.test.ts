@@ -12,10 +12,10 @@ import { tracksFromSidecars } from '@/services/audiobook/sidecars/sidecarTracks'
 import { getAudiobookTranscriptsDirectory } from '@/services/audiobook/storage';
 import {
   findPairedAudiobookSection,
-  getPairedSectionAudioSpan,
   loadPairedAudiobookSection,
   narratedAudioChapters,
   narratedSectionAt,
+  narratedSectionSpans,
 } from '@/services/tts/pairedAudiobook';
 import type { AudiobookAlignmentRef, AudiobookFile, PairedAudiobook } from '@/types/book';
 
@@ -133,6 +133,10 @@ describe('syncAudiobookText', () => {
   });
   /** What counts in the end: all chapters are timed again once the whole recording is heard. */
   const lastRefs = () => [...new Map(refs.map((ref) => [ref.sectionKey, ref])).values()];
+  /** The chapters in the order they were heard from start to end. */
+  const doneKeys = () => [
+    ...new Set(refs.filter(({ estimate }) => !estimate).map(({ sectionKey }) => sectionKey)),
+  ];
 
   test('times all chapters of a book in one file without chapters', async () => {
     expect(await run()).toMatchObject({ sections: 4 });
@@ -189,7 +193,7 @@ describe('syncAudiobookText', () => {
   });
 
   test('begins with the chapter being read', async () => {
-    await run({ sectionIndex: 3 });
+    await run({ sectionIndex: () => 3 });
     expect(refs[0]!.sectionKey).toBe('ch3.xhtml');
     expect(lastRefs()).toHaveLength(4);
   });
@@ -207,13 +211,80 @@ describe('syncAudiobookText', () => {
       { ebookChapterId: 'ch1.xhtml', audioChapterId: 'c0' },
       { ebookChapterId: 'ch2.xhtml', audioChapterId: 'c2' },
     ];
-    await run({ audiobook: createPairing({ chapters, mappings }), sectionIndex: 2 });
-    expect(lastRefs().map(({ sectionKey }) => sectionKey)).toEqual([
-      'ch3.xhtml',
-      'ch2.xhtml',
-      'ch4.xhtml',
-      'ch1.xhtml',
-    ]);
+    await run({ audiobook: createPairing({ chapters, mappings }), sectionIndex: () => 2 });
+    expect(doneKeys()).toEqual(['ch2.xhtml', 'ch3.xhtml', 'ch4.xhtml', 'ch1.xhtml']);
+  });
+
+  describe('while the recording plays', () => {
+    const voice = { audioHref: wholeBook.path, seconds: CHAPTER_SEC * 2 + 95 };
+
+    test('starts there, and highlights that place after half a minute', async () => {
+      const abort = new AbortController();
+      const stopped = run({
+        voiceAt: () => voice,
+        signal: abort.signal,
+        onSynced: async (synced) => {
+          refs.push(...synced);
+          abort.abort();
+        },
+      });
+      await expect(stopped).rejects.toThrow();
+      expect(transcribe).toHaveBeenCalledExactlyOnceWith(wholeBook, 990, 1020, expect.anything());
+      const [ref] = refs;
+      expect(ref!.sectionKey).toBe('ch3.xhtml');
+      const [span] = ref!.spans;
+      expect(span!.begin).toBeLessThan(voice.seconds + 5);
+      expect(span!.end).toBeGreaterThan(voice.seconds + 15);
+      const [estimate] = ref!.estimate!;
+      expect(Math.abs(estimate!.begin - CHAPTER_SEC * 2)).toBeLessThan(5);
+      expect(Math.abs(estimate!.end - CHAPTER_SEC * 3)).toBeLessThan(5);
+
+      const doc = parse(chapterHtml(3));
+      const alignment = await loadSectionAlignment(storage as never, ref!);
+      const pairing = createPairing({ alignments: { [ref!.sectionKey]: ref! } });
+      const { pars } = loadPairedAudiobookSection(createBook(), pairing, 3, doc, 'en', alignment)!;
+      expect(pars).toHaveLength(90);
+      const at = pars.find(({ clipEnd }) => clipEnd > voice.seconds + 10)!;
+      expect(at.isGuess).toBeUndefined();
+      expect(at.range.toString()).toBe(`${chapterWords(3).slice(210, 220).join(' ')}.`);
+    });
+
+    test('goes along to wherever it is taken', async () => {
+      const seconds = [CHAPTER_SEC * 2 + 95, CHAPTER_SEC + 95, CHAPTER_SEC + 125, 95];
+      const voiceAt = () => ({ ...voice, seconds: seconds.shift() ?? 0 });
+      await run({ voiceAt });
+      expect(transcribe.mock.calls.slice(0, 4).map(([, begin]) => begin)).toEqual([
+        990, 540, 570, 90,
+      ]);
+      expect(lastRefs().every(({ estimate }) => !estimate)).toBe(true);
+    });
+
+    test('is in the chapter heard there, not in one that is thought to reach there', () => {
+      const at = (begin: number, end: number) => ({ audioHref: wholeBook.path, begin, end });
+      const alignments = {
+        'ch2.xhtml': { spans: [at(500, 600)], estimate: [at(450, 1000)] },
+        'ch3.xhtml': { spans: [at(910, 940)], estimate: [at(905, 1350)] },
+      } as unknown as PairedAudiobook['alignments'];
+      const pairing = createPairing({ alignments });
+      const sectionAt = (seconds: number) =>
+        narratedSectionAt(createBook(), pairing, wholeBook.path, seconds);
+      expect([550, 700, 920, 1300].map(sectionAt)).toEqual([2, 2, 3, 3]);
+    });
+  });
+
+  test('goes to the chapter the reader turns to', async () => {
+    let page = 1;
+    const listen = vi.fn(async (...args: Parameters<typeof transcribe>) => {
+      if (listen.mock.calls.length === 2) page = 4;
+      return transcribe(...args);
+    });
+    await run({
+      sectionIndex: () => page,
+      transcriber: { transcribe: listen, source: 'whisper-local' },
+    });
+    const third = listen.mock.calls[2]![1];
+    expect(Math.abs(third - CHAPTER_SEC * 3)).toBeLessThan(60);
+    expect(doneKeys()[0]).toBe('ch4.xhtml');
   });
 
   test('goes on where it was stopped', async () => {
@@ -225,11 +296,11 @@ describe('syncAudiobookText', () => {
       },
     });
     await expect(stopped).rejects.toThrow();
-    const before = transcribe.mock.calls.length;
-    expect(before).toBeLessThan(10);
+    const windows = wholeBook.duration / 60;
+    expect(transcribe.mock.calls.length).toBeLessThan(windows * 0.6);
 
     await run();
-    expect(transcribe).toHaveBeenCalledTimes(Math.ceil(wholeBook.duration / 180));
+    expect(transcribe).toHaveBeenCalledTimes(windows);
     expect(new Set(refs.map(({ sectionKey }) => sectionKey)).size).toBe(4);
   });
 
@@ -294,7 +365,9 @@ describe('syncAudiobookText', () => {
       storage.files.set(path, JSON.stringify({ words, covered }));
       const listen = vi.fn(transcriber!.transcribe);
       await run({ audiobook, transcriber: { ...transcriber!, transcribe: listen } });
-      expect(listen.mock.calls.map(([, begin]) => begin)).toEqual([1800, 1980, 2160, 2340, 2520]);
+      expect(listen.mock.calls.map(([, begin]) => begin)).toEqual(
+        Array.from({ length: 15 }, (_, i) => 1800 + i * 60),
+      );
       expect((await loadTranscript(storage as never, 'hash', file)).words).toEqual(heard);
     });
   });
@@ -341,7 +414,7 @@ describe('syncAudiobookText', () => {
       audioChapterId: id,
     }));
     const audiobook = createPairing({ files, chapters, mappings });
-    await run({ audiobook, transcriber, sectionIndex: 2 });
+    await run({ audiobook, transcriber, sectionIndex: () => 2 });
     const second = refs.filter(({ sectionKey }) => sectionKey === 'ch2.xhtml');
     expect(second[0]!.spans.map(({ audioHref }) => audioHref)).toEqual(['/audio/2.mp3']);
     expect(second.at(-1)!.spans.map(({ audioHref }) => audioHref)).toEqual([
@@ -382,8 +455,8 @@ describe('syncAudiobookText', () => {
     const pairing = createPairing({
       alignments: at(100, 700, 'ch2.xhtml') as unknown as PairedAudiobook['alignments'],
     });
-    expect(getPairedSectionAudioSpan(book, pairing, 3)!.clipBegin).toBe(700);
-    expect(getPairedSectionAudioSpan(book, pairing, 1)!.clipEnd).toBe(100);
+    expect(narratedSectionSpans(book, pairing, 3)[0]!.begin).toBe(700);
+    expect(narratedSectionSpans(book, pairing, 1)[0]!.end).toBe(100);
   });
 });
 

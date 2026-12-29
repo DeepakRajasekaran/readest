@@ -115,9 +115,13 @@ book's text. The spans it transcribes are cut by `ffmpeg`, on Android by the
 system's decoders (`AudioSpanCutter.kt`). The model is downloaded on first use.
 The work goes on in the background, resumes when the book is opened again, and
 its transcripts travel with Book Data, so one device gets what another made.
-Until a chapter is synced, it plays without a highlight. A streamed recording
-can't be transcribed. iOS starts no other programs, so there the timing comes
-from another device, a Whisper server or subtitles.
+Half a minute where the recording plays is transcribed first, so its text is
+highlighted soon after Play, and the sync goes along to every place it is taken
+to. The sentences of a chapter that weren't transcribed yet go by the narrator's
+pace until they are (`NarrationPar.isGuess`); the player takes better times up
+without a pause. A chapter of which nothing was heard plays without a highlight.
+A streamed recording can't be transcribed. iOS starts no other programs, so there
+the timing comes from another device, a Whisper server or subtitles.
 
 `whisper-cli` is looked up next to the app's executable, then on `PATH`. To
 bundle it, build it from <https://github.com/ggml-org/whisper.cpp> with

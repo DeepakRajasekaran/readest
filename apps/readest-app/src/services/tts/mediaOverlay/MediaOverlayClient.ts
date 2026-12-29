@@ -952,7 +952,8 @@ export class MediaOverlayClient implements TTSClient {
         }
         if (outcome === 'looped') this.#loopedBack = true;
         if (outcome === 'aborted') {
-          audio.pause();
+          // Cut short for another utterance, it is left playing as at a block's end.
+          if (this.#handoverTimer === null) audio.pause();
           return;
         }
         // Rolled on into the next queued file: the rest of this run was heard.
@@ -1117,6 +1118,15 @@ export class MediaOverlayClient implements TTSClient {
     const par = markName ? this.#section?.parByMark(markName) : undefined;
     if (!par || (this.#audioHref && par.audioHref !== this.#audioHref)) return null;
     return at >= par.clipBegin && at <= par.clipEnd ? { par, at } : null;
+  }
+
+  // Where the recording sounds, which can be past the clip it is thought to be
+  // in: the WebView falls behind it. Null while it doesn't.
+  getSoundingPosition(): { audioHref: string; seconds: number } | null {
+    const audio = this.#audio;
+    if (!audio || audio.paused || !this.#currentPar) return null;
+    const audioHref = audio === this.#player ? this.#player.href : this.#audioHref;
+    return audioHref ? { audioHref, seconds: audio.currentTime } : null;
   }
 
   getChunkProgress(): number | null {

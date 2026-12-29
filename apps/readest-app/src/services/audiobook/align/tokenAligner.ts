@@ -436,6 +436,7 @@ export const buildMediaOverlaySectionFromAlignment = (
       audioHref: segment.audioHref,
       clipBegin: segment.clipBegin,
       clipEnd: segment.clipEnd,
+      ...(segment.isGuess ? { isGuess: true as const } : {}),
     });
   }
 

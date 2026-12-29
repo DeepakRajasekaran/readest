@@ -10,6 +10,7 @@ import {
   buildMediaOverlaySectionFromAlignment,
   extractSectionTextMap,
 } from '@/services/audiobook/align/tokenAligner';
+import type { AlignmentFile } from '@/services/audiobook/sidecars/types';
 
 const SECONDS_PER_WORD = 0.4;
 const options = { bookHash: 'hash', source: 'whisper-local' as const };
@@ -269,6 +270,113 @@ describe('alignBook', () => {
       ] as [number, number][],
     };
     expect(alignBook(book, [partial], options)).toEqual([]);
+  });
+
+  describe('a chapter heard in part', () => {
+    const [chapter] = createBook(1, 200, 21) as [BookTextSection];
+    const whole = createTrack('book.mp3', [chapter.text]);
+    const isPartial = true;
+    const hear = (...parts: [number, number][]): TranscribedTrack => ({
+      ...whole,
+      words: whole.words.filter(({ start }) =>
+        parts.some(([from, to]) => start >= from && start < to),
+      ),
+      covered: parts,
+    });
+    /** How far off each sentence is, by whether it is only guessed. */
+    const errors = ({ segments }: AlignmentFile) => {
+      let words = 0;
+      const all = segments.map(({ text, clipBegin, isGuess }) => {
+        const error = Math.abs(clipBegin - words * SECONDS_PER_WORD);
+        words += wordCount(text);
+        return { error, isGuess: !!isGuess };
+      });
+      const most = (guess: boolean) =>
+        Math.max(...all.filter(({ isGuess }) => isGuess === guess).map(({ error }) => error));
+      return { heard: most(false), guessed: most(true), count: all.length };
+    };
+
+    test('has the sentences heard at their time, and the others about there', () => {
+      const [alignment] = alignBook([chapter], [hear([300, 360])], { ...options, isPartial });
+      const { heard, guessed, count } = errors(alignment!);
+      expect(count).toBe(200);
+      expect(heard).toBeLessThan(1);
+      expect(guessed).toBeLessThan(60);
+      const { segments, spans, estimate } = alignment!;
+      expect(spans).toHaveLength(1);
+      for (const [edge, heardTo] of [
+        [spans[0]!.begin, 300],
+        [spans[0]!.end, 360],
+        [estimate![0]!.begin, 0],
+        [estimate![0]!.end, whole.duration],
+      ] as const) {
+        expect(Math.abs(edge - heardTo)).toBeLessThan(edge > 299 && edge < 361 ? 10 : 60);
+      }
+      for (let i = 1; i < segments.length; i += 1) {
+        expect(segments[i]!.clipBegin).toBeCloseTo(segments[i - 1]!.clipEnd, 5);
+      }
+    });
+
+    test('is guessed to begin and end where its audio does', () => {
+      const expected = [{ audioHref: 'book.mp3', begin: 0, end: whole.duration }];
+      const heard = [hear([300, 360])];
+      const [alignment] = alignBook([chapter], heard, { ...options, isPartial, expected });
+      expect(alignment!.estimate).toEqual([
+        { audioHref: 'book.mp3', begin: 0, end: expect.closeTo(whole.duration, 5) },
+      ]);
+      // Nobody reads the whole chapter in the ten seconds this would leave for it.
+      const wrong = [{ audioHref: 'book.mp3', begin: 295, end: 365 }];
+      const [other] = alignBook([chapter], heard, { ...options, isPartial, expected: wrong });
+      expect(other!.estimate![0]!.end).toBeGreaterThan(600);
+    });
+
+    test('has every part of it that was heard, however much is missing between them', () => {
+      const parts: [number, number][] = [
+        [0, 240],
+        [700, 760],
+      ];
+      const [alignment] = alignBook([chapter], [hear(...parts)], { ...options, isPartial });
+      const { heard, count } = errors(alignment!);
+      expect(count).toBe(200);
+      expect(heard).toBeLessThan(1);
+      const timed = alignment!.segments.filter(({ isGuess }) => !isGuess);
+      expect(timed.some(({ clipBegin }) => clipBegin > 700)).toBe(true);
+    });
+
+    test('goes on into the files that were not heard yet', () => {
+      const cut = 500;
+      const tracks: TranscribedTrack[] = [
+        { ...hear([400, 460]), audioHref: '0.mp3', duration: cut },
+        { audioHref: '1.mp3', duration: whole.duration - cut, words: [], covered: [] },
+      ];
+      const [alignment] = alignBook([chapter], tracks, { ...options, isPartial });
+      expect(alignment!.spans.map(({ audioHref }) => audioHref)).toEqual(['0.mp3']);
+      const [here, there] = alignment!.estimate!;
+      expect(there).toMatchObject({ audioHref: '1.mp3', begin: expect.closeTo(0, -1) });
+      expect(here!.end).toBeLessThanOrEqual(cut);
+    });
+
+    test('is not taken for one that only quotes it', () => {
+      const words = chapter.text.split(' ');
+      const other = createBook(1, 200, 22)[0]!.text;
+      const quoting = `${other} ${words.slice(700, 760).join(' ')} ${other}`;
+      for (const part of [
+        [240, 420],
+        [345, 375],
+      ] as const) {
+        const heard = [hear([...part])];
+        expect(
+          alignBook([{ key: 'other', text: quoting }], heard, { ...options, isPartial }),
+        ).toEqual([]);
+        expect(alignBook([chapter], heard, { ...options, isPartial })).toHaveLength(1);
+      }
+    });
+
+    test('is whole once all of it is heard', () => {
+      const [alignment] = alignBook([chapter], [whole], { ...options, isPartial });
+      expect(alignment!.estimate).toBeUndefined();
+      expect(alignment!.segments.some(({ isGuess }) => isGuess)).toBe(false);
+    });
   });
 
   test('takes a long book in one section', () => {

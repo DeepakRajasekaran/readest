@@ -1534,11 +1534,13 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
       const next = ttsControllerRef.current?.isBuffering?.() ?? false;
       setBuffering((prev) => (prev === next ? prev : next));
       setVoiceId(ttsControllerRef.current?.getVoiceId?.() ?? '');
+      // A chapter of a paired audiobook steps by sentence once its text is timed.
+      if (ttsClientsInited) syncClientCapabilities();
     };
     poll();
     const interval = setInterval(poll, TTS_BUFFERING_POLL_MS);
     return () => clearInterval(interval);
-  }, [showIndicator]);
+  }, [showIndicator, ttsClientsInited, syncClientCapabilities]);
 
   const handleGetLyricPage = useCallback(async (index: number) => {
     return (await ttsControllerRef.current?.getLyricPage(index)) ?? null;

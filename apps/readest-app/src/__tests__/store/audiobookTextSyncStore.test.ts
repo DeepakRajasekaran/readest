@@ -25,6 +25,14 @@ vi.mock('@/services/audiobook/align/transcriptSync', () => ({
 }));
 vi.mock('@/services/audiobook/align/textSync', () => ({ syncAudiobookText: vi.fn() }));
 
+const session = vi.hoisted(() => ({ current: null as unknown }));
+vi.mock('@/services/tts/TTSSessionManager', () => ({
+  asTTSController: (source: unknown) => source ?? null,
+  ttsSessionManager: {
+    getSessionByHash: (hash: string) => (hash === 'hash' ? session.current : null),
+  },
+}));
+
 const file = { id: 'one', name: 'one.mp3', path: '/one.mp3', duration: 10 };
 const start = () =>
   useAudiobookTextSyncStore.getState().start({
@@ -62,4 +70,18 @@ test('gets the speech model before the first transcription', async () => {
 
   await start();
   expect(steps).toEqual(['model', 'transcribe']);
+});
+
+test('knows where the recording plays', async () => {
+  let voiceAt: TextSyncInput['voiceAt'];
+  vi.mocked(syncAudiobookText).mockImplementation(async (input: TextSyncInput) => {
+    voiceAt = input.voiceAt;
+    return { sections: 1, isWhole: true };
+  });
+  await start();
+
+  expect(voiceAt?.()).toBeNull();
+  const position = { audioHref: '/one.mp3', seconds: 7 };
+  session.current = { controller: { getRecordingPosition: () => position } };
+  expect(voiceAt?.()).toEqual(position);
 });

@@ -1,10 +1,12 @@
 import type { BookDoc } from '@/libs/document';
-import { getPairedSectionAudioSpan, getSectionKey } from '@/services/tts/pairedAudiobook';
+import {
+  findPairedAudiobookSection,
+  getSectionKey,
+  narratedSectionSpans,
+} from '@/services/tts/pairedAudiobook';
 import type {
   AudiobookAlignmentRef,
   AudiobookAlignmentSource,
-  AudiobookAlignmentSpan,
-  AudiobookFile,
   PairedAudiobook,
 } from '@/types/book';
 import type { AppService } from '@/types/system';
@@ -20,12 +22,13 @@ import {
 import { extractSectionTextMap } from './tokenAligner';
 import type { Transcriber } from './transcribe';
 
-// Short enough that the first chapter is soon there, long enough that starting
-// the transcriber and the words cut at the edges don't matter.
-const WINDOW_SEC = 180;
+// Enough to tell which sentences are read. The speech model takes as long for less.
+const CELL_SEC = 30;
+// What is said this long before and after shows which section something belongs to.
+const NEAR_SEC = 180;
 // Nobody reads more slowly.
 const MAX_SECONDS_PER_WORD = 1;
-// As much of a window can be between two sections.
+// As much of a stretch can be between two sections.
 const MAX_UNTIMED_SEC = 20;
 
 export interface TextSyncProgress {
@@ -43,7 +46,9 @@ export interface TextSyncInput {
   tracks?: TranscribedTrack[];
   transcriber?: { transcribe: Transcriber; source: AudiobookAlignmentSource };
   /** The section being read, whose audio is transcribed first. */
-  sectionIndex?: number;
+  sectionIndex?: () => number | undefined;
+  /** Where the recording plays, which goes before that. */
+  voiceAt?: () => { audioHref: string; seconds: number } | null;
   signal: AbortSignal;
   onProgress?: (progress: TextSyncProgress) => void;
   /** Sections that can now be highlighted. */
@@ -51,7 +56,8 @@ export interface TextSyncInput {
 }
 
 interface AudioWindow {
-  file: AudiobookFile;
+  /** The number of the file. */
+  file: number;
   begin: number;
   end: number;
 }
@@ -68,12 +74,12 @@ const pause = async (signal: AbortSignal): Promise<void> => {
 };
 
 const loadBookText = async (book: BookDoc, signal: AbortSignal) => {
-  const sections: BookTextSection[] = [];
+  const sections: (BookTextSection & { index: number })[] = [];
   const phrases = new PhraseIndex();
   for (const [index, section] of book.sections.entries()) {
     try {
       const { text } = extractSectionTextMap(await section.createDocument());
-      sections.push({ key: getSectionKey(book, index), text });
+      sections.push({ index, key: getSectionKey(book, index), text });
       phrases.add(text);
     } catch (error) {
       console.warn('[audiobook] section without text', section.id, error);
@@ -83,29 +89,16 @@ const loadBookText = async (book: BookDoc, signal: AbortSignal) => {
   return { sections, phrases };
 };
 
-const listWindows = (files: AudiobookFile[]): AudioWindow[] =>
-  files.flatMap((file) =>
-    Array.from({ length: Math.ceil(file.duration / WINDOW_SEC) }, (_, i) => ({
-      file,
-      begin: i * WINDOW_SEC,
-      end: Math.min(file.duration, (i + 1) * WINDOW_SEC),
-    })),
-  );
-
-/** The one to begin with: where the section being read starts. */
-const findFirstWindow = (
-  windows: AudioWindow[],
-  { book, audiobook, sectionIndex }: TextSyncInput,
-): number => {
-  const span =
-    sectionIndex === undefined ? null : getPairedSectionAudioSpan(book, audiobook, sectionIndex);
-  if (!span) return 0;
-  const at = windows.findIndex(
-    ({ file, end }) => file.id === span.audioFile.id && end > span.clipBegin,
-  );
-  // Where a chapter starts within a file can be a guess: begin a little early.
-  return Math.max(0, windows[at - 1]?.file.id === span.audioFile.id ? at - 1 : at);
-};
+const cutWindows = (
+  file: number,
+  [begin, end]: [begin: number, end: number],
+  length: number,
+): AudioWindow[] =>
+  Array.from({ length: Math.ceil((end - begin) / length) }, (_, i) => ({
+    file,
+    begin: begin + i * length,
+    end: Math.min(end, begin + (i + 1) * length),
+  }));
 
 const isCovered = ({ covered }: TranscribedTrack, { begin, end }: AudioWindow): boolean =>
   covered.some(([from, to]) => from <= begin && to >= end);
@@ -122,14 +115,17 @@ export const syncAudiobookText = async (
   const { appService, bookHash, book, audiobook, transcriber, signal, onProgress, onSynced } =
     input;
   const { files } = audiobook;
-  /** Where each section that is done is read. */
-  const synced = new Map<string, AudiobookAlignmentSpan[]>();
+  /** Where each section is read, as far as that is known. */
+  const known = new Map<string, AudiobookAlignmentRef>();
+  const isDone = (key: string) => !!known.get(key) && !known.get(key)!.estimate;
+  const listDone = () => [...known.values()].filter(({ estimate }) => !estimate);
 
   const save = async (alignments: AlignmentFile[]) => {
     const refs: AudiobookAlignmentRef[] = [];
     for (const alignment of alignments) {
-      refs.push(await saveSectionAlignment(appService, bookHash, alignment));
-      synced.set(alignment.sectionKey, alignment.spans);
+      const ref = await saveSectionAlignment(appService, bookHash, alignment);
+      refs.push(ref);
+      known.set(ref.sectionKey, ref);
     }
     signal.throwIfAborted();
     await onSynced(refs);
@@ -139,55 +135,66 @@ export const syncAudiobookText = async (
     const { sections } = await loadBookText(book, signal);
     const alignments = alignBook(sections, input.tracks, { bookHash, source: 'subtitle' });
     if (alignments.length) await save(alignments);
-    return { sections: synced.size, isWhole: false };
+    return { sections: listDone().length, isWhole: false };
   }
 
-  for (const { sectionKey, spans } of Object.values(audiobook.alignments ?? {})) {
-    if (spans.every(({ audioHref }) => files.some(({ path }) => path === audioHref))) {
-      synced.set(sectionKey, spans);
+  for (const ref of Object.values(audiobook.alignments ?? {})) {
+    if (ref.spans.every(({ audioHref }) => files.some(({ path }) => path === audioHref))) {
+      known.set(ref.sectionKey, ref);
     }
   }
   const tracks: TranscribedTrack[] = [];
   for (const file of files) tracks.push(await loadTranscript(appService, bookHash, file));
-  const windows = listWindows(files);
   let total = 0;
   const offsets = files.map(({ duration }) => (total += duration) - duration);
+  const timeOf = ({ file, begin }: AudioWindow) => offsets[file]! + begin;
 
   /** What is said in a window and for some time before and after it, in the files next to it too. */
-  const listen = ({ file, begin, end }: AudioWindow, around: number): TranscribedTrack[] => {
-    const offset = offsets[files.indexOf(file)]!;
-    return tracks.map((track, i) => {
-      const from = offset - offsets[i]! + begin - around;
-      const to = offset - offsets[i]! + end + around;
+  const listen = ({ file, begin, end }: AudioWindow, around: number): TranscribedTrack[] =>
+    tracks.map((track, i) => {
+      const from = offsets[file]! - offsets[i]! + begin - around;
+      const to = offsets[file]! - offsets[i]! + end + around;
       const isNear = from < track.duration && to > 0;
       const words = isNear ? track.words.filter(({ start }) => start >= from && start < to) : [];
       return { ...track, words };
     });
-  };
 
   let text: ReturnType<typeof loadBookText> | null = null;
   /** The sections that aren't done, by their number, with the window each was heard in last. */
   const open = new Map<number, AudioWindow>();
-  const timeOf = ({ file, begin }: AudioWindow) => offsets[files.indexOf(file)]! + begin;
+
+  /** The section on screen, and those found since it was turned to. */
+  let reading: number | undefined;
+  const found = new Set<number>();
 
   /** Times the sections heard in a window. Those that are done can start in what was just heard. */
   const align = async (window: AudioWindow, isNew: boolean) => {
     const { sections, phrases } = await (text ??= loadBookText(book, signal));
-    for (const i of phrases.find(listen(window, WINDOW_SEC).flatMap(({ words }) => words))) {
-      if (isNew || !synced.has(sections[i]!.key)) open.set(i, window);
+    for (const i of phrases.find(listen(window, NEAR_SEC).flatMap(({ words }) => words))) {
+      if (isNew || !isDone(sections[i]!.key)) open.set(i, window);
     }
     for (const [i, heardIn] of open) {
-      const reach = WINDOW_SEC + phrases.wordCounts[i]! * MAX_SECONDS_PER_WORD;
+      const reach = NEAR_SEC + phrases.wordCounts[i]! * MAX_SECONDS_PER_WORD;
       if (Math.abs(timeOf(window) - timeOf(heardIn)) > reach) continue;
-      const { key } = sections[i]!;
+      const { index, key } = sections[i]!;
+      const others = listDone().filter(({ sectionKey }) => sectionKey !== key);
+      const alignments = Object.fromEntries(others.map((ref) => [ref.sectionKey, ref]));
       const [alignment] = alignBook([sections[i]!], listen(heardIn, reach), {
         bookHash,
         source: transcriber?.source ?? 'whisper-local',
-        timed: [...synced].flatMap(([other, spans]) => (other === key ? [] : spans)),
+        timed: others.flatMap(({ spans }) => spans),
+        isPartial: true,
+        expected: narratedSectionSpans(book, { ...audiobook, alignments }, index),
       });
       if (!alignment) continue;
-      open.delete(i);
-      if (JSON.stringify(alignment.spans) !== JSON.stringify(synced.get(key))) {
+      found.add(index);
+      if (!alignment.estimate) open.delete(i);
+      else if (isDone(key)) continue;
+      const before = known.get(key);
+      if (
+        JSON.stringify([alignment.spans, alignment.estimate]) !==
+        JSON.stringify([before?.spans, before?.estimate])
+      ) {
         await save([alignment]);
       }
     }
@@ -201,47 +208,80 @@ export const syncAudiobookText = async (
       ),
       total,
     });
-  const first = findFirstWindow(windows, input);
-  const isHeard = (window: AudioWindow) => isCovered(tracks[files.indexOf(window.file)]!, window);
+  const isHeard = (window: AudioWindow) => isCovered(tracks[window.file]!, window);
   const isTimed = ({ file, begin, end }: AudioWindow) => {
     let untimed = end - begin;
-    for (const span of [...synced.values()].flat()) {
-      if (span.audioHref !== file.path) continue;
+    for (const span of listDone().flatMap(({ spans }) => spans)) {
+      if (span.audioHref !== files[file]!.path) continue;
       untimed -= Math.max(0, Math.min(end, span.end) - Math.max(begin, span.begin));
     }
     return untimed <= MAX_UNTIMED_SEC;
   };
 
   report();
-  for (const window of [...windows.slice(first), ...windows.slice(0, first)]) {
-    if (!isHeard(window) || isTimed(window)) continue;
-    await align(window, false);
-    await pause(signal);
+  for (const [file, { covered }] of tracks.entries()) {
+    for (const window of covered.flatMap((part) => cutWindows(file, part, NEAR_SEC))) {
+      if (isTimed(window)) continue;
+      await align(window, false);
+      await pause(signal);
+    }
   }
-  const isWhole = () => tracks.every(isWholeTranscript);
-  const known = synced.size;
-  /** Only chapters after the one being read were found: it starts before the place guessed. */
-  const isMissed = () => {
-    const found = [...synced.keys()].slice(known);
-    const isAfter = (key: string) =>
-      book.sections.findIndex((_, i) => getSectionKey(book, i) === key) > input.sectionIndex!;
-    return found.length > 0 && found.every(isAfter);
+
+  const cells = files.flatMap(({ duration }, i) => cutWindows(i, [0, duration], CELL_SEC));
+  /** Where the reader is, in seconds from the start of the recording. */
+  const findReader = (): number | undefined => {
+    const voice = input.voiceAt?.();
+    const file = files.findIndex(({ path }) => path === voice?.audioHref);
+    if (voice && file >= 0) return offsets[file]! + voice.seconds;
+
+    const index = input.sectionIndex?.();
+    if (index !== reading) found.clear();
+    reading = index;
+    if (index === undefined) return undefined;
+    const pairing = { ...audiobook, alignments: Object.fromEntries(known) };
+    const startOf = (section: number) => {
+      const spans = narratedSectionSpans(book, pairing, section);
+      const starts = spans.map(
+        ({ audioHref, begin }) =>
+          offsets[files.findIndex(({ path }) => path === audioHref)]! + begin,
+      );
+      return starts.length ? Math.min(...starts) : undefined;
+    };
+    const next = Math.min(...found);
+    if (next === Infinity || next <= index) {
+      return startOf(findPairedAudiobookSection(book, pairing, index, 1));
+    }
+    // Only later ones are read where it was guessed: go back from there.
+    let at = cells.findLastIndex((cell) => timeOf(cell) <= startOf(next)!);
+    while (at > 0 && isHeard(cells[at - 1]!)) at -= 1;
+    return timeOf(cells[Math.max(0, at - 2)]!);
   };
-  /** From the section being read to the end, then what comes before it. */
+  /** From where the reader is to the end, then what comes before it. */
   const nextWindow = (): AudioWindow | undefined => {
-    const isWaiting = (window: AudioWindow) =>
-      !isWholeTranscript(tracks[files.indexOf(window.file)]!) && !isHeard(window);
-    const before = windows.slice(0, first).filter(isWaiting);
-    return (isMissed() && before.at(-1)) || windows.slice(first).find(isWaiting) || before[0];
+    const place = findReader();
+    const isWaiting = (cell?: AudioWindow) =>
+      !!cell && !isWholeTranscript(tracks[cell.file]!) && !isHeard(cell);
+    const isAhead = (cell: AudioWindow) => timeOf(cell) + cell.end - cell.begin > (place ?? 0);
+    let at = cells.findIndex((cell) => isAhead(cell) && isWaiting(cell));
+    if (at < 0) at = cells.findIndex(isWaiting);
+    const [cell, after] = [cells[at], cells[at + 1]];
+    if (!cell) return undefined;
+    // Two at a time take less than one by one, unless the reader is there already.
+    const isUrgent = Math.abs(timeOf(cell) - (place ?? Infinity)) < CELL_SEC;
+    return !isUrgent && after?.file === cell.file && isWaiting(after)
+      ? { ...cell, end: after.end }
+      : cell;
   };
   for (let window = transcriber && nextWindow(); window; window = nextWindow()) {
-    const index = files.indexOf(window.file);
+    const { file, begin, end } = window;
     signal.throwIfAborted();
-    const words = await transcriber!.transcribe(window.file, window.begin, window.end, signal);
-    tracks[index] = addWords(tracks[index]!, window, words);
-    await saveTranscript(appService, bookHash, window.file, tracks[index], window);
+    // The text of a long book takes a while to load too.
+    (text ??= loadBookText(book, signal)).catch(() => undefined);
+    const words = await transcriber!.transcribe(files[file]!, begin, end, signal);
+    tracks[file] = addWords(tracks[file]!, window, words);
+    await saveTranscript(appService, bookHash, files[file]!, tracks[file], window);
     report();
     await align(window, true);
   }
-  return { sections: synced.size, isWhole: isWhole() };
+  return { sections: listDone().length, isWhole: tracks.every(isWholeTranscript) };
 };

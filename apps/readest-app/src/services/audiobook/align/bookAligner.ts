@@ -28,6 +28,10 @@ export interface AlignBookOptions {
   source: AudiobookAlignmentSource;
   /** Where other sections are read, if that is known already. */
   timed?: AudiobookAlignmentSpan[];
+  /** Give a section also when only a part of it was heard, with the rest of it guessed. */
+  isPartial?: boolean;
+  /** The audio the section is expected in, to guess where it begins and ends. */
+  expected?: AudiobookAlignmentSpan[];
 }
 
 interface TranscriptWord {
@@ -50,6 +54,7 @@ interface PhraseHit {
   at: number;
 }
 
+/** Words heard one after another in which a section is read. */
 interface Region {
   first: PhraseHit;
   last: PhraseHit;
@@ -80,6 +85,10 @@ const MAX_MISSING_START = 0.05;
 // Silence and spoken headings next to a section that belong to it. Anything
 // longer (credits, a chapter the ebook lacks) is left out.
 const MAX_LEAD_SEC = 20;
+// Fewer words can be anywhere.
+const MIN_PARTIAL_WORDS = 15;
+// Words are not further apart while somebody reads.
+const MAX_PAUSE_SEC = 5;
 
 const gramAt = (norms: string[], index: number): string => {
   let key = norms[index]!;
@@ -115,6 +124,18 @@ const phraseKeys = (norms: string[]): number[] => {
   });
 };
 
+// What was heard is gone through again each time more is.
+const normsByWord = new WeakMap<TimedWord, string[]>();
+/** One transcribed word can hold several ("twenty-one"). */
+const normsOf = (word: TimedWord): string[] => {
+  let norms = normsByWord.get(word);
+  if (!norms) {
+    norms = tokenizeTextWithOffsets(word.text).map(({ norm }) => norm);
+    normsByWord.set(word, norms);
+  }
+  return norms;
+};
+
 /**
  * Tells which sections some heard words can be in, without going through the
  * text of the book again: a long one has a million words.
@@ -141,10 +162,7 @@ export class PhraseIndex {
     this.#sorted ??= Float64Array.from(this.#keys.splice(0).flat()).sort();
     const sorted = this.#sorted;
     const hits = this.wordCounts.map(() => 0);
-    const norms = words.flatMap(({ text }) =>
-      tokenizeTextWithOffsets(text).map(({ norm }) => norm),
-    );
-    for (const key of phraseKeys(norms)) {
+    for (const key of phraseKeys(words.flatMap(normsOf))) {
       let low = 0;
       let high = sorted.length;
       while (low < high) {
@@ -162,11 +180,11 @@ export class PhraseIndex {
 
 const flattenTracks = (tracks: TranscribedTrack[]): TranscriptWord[] =>
   tracks.flatMap(({ words }, track) =>
-    words.flatMap(({ text, start, end }) => {
-      // One transcribed word can hold several ("twenty-one").
-      const parts = tokenizeTextWithOffsets(text);
-      const step = (end - start) / parts.length;
-      return parts.map(({ norm }, i) => ({
+    words.flatMap((word) => {
+      const { start, end } = word;
+      const norms = normsOf(word);
+      const step = (end - start) / norms.length;
+      return norms.map((norm, i) => ({
         norm,
         track,
         start: start + step * i,
@@ -177,6 +195,32 @@ const flattenTracks = (tracks: TranscribedTrack[]): TranscriptWord[] =>
 
 const isCovered = ({ covered }: TranscribedTrack, begin: number, end: number): boolean =>
   covered.some(([from, to]) => from <= begin + 1 && to >= end - 1);
+
+/** When each file starts, in seconds from the start of the recording. */
+const startsOf = (tracks: TranscribedTrack[]): number[] => {
+  let total = 0;
+  return tracks.map(({ duration }) => (total += duration) - duration);
+};
+
+/** The number each word would have if nothing before it were missing from the transcript. */
+const numberWords = (words: TranscriptWord[], tracks: TranscribedTrack[]): number[] => {
+  const starts = startsOf(tracks);
+  const times = words.map(({ track, start }) => starts[track]! + start);
+  const gaps = times.slice(1).map((time, i) => time - times[i]!);
+  const spoken = gaps.filter((gap) => gap <= MAX_PAUSE_SEC);
+  const pace = spoken.reduce((sum, gap) => sum + gap, 0) / spoken.length || SECONDS_PER_WORD;
+  const unheard = (from: number, to: number) =>
+    tracks.reduce((sum, { covered, duration }, i) => {
+      const [begin, end] = [Math.max(from - starts[i]!, 0), Math.min(to - starts[i]!, duration)];
+      const heard = covered.map(([a, b]) => Math.max(0, Math.min(b, end) - Math.max(a, begin)));
+      return sum + Math.max(0, end - begin - heard.reduce((all, part) => all + part, 0));
+    }, 0);
+  let missing = 0;
+  return words.map((_, i) => {
+    if (i && gaps[i - 1]! > MAX_PAUSE_SEC) missing += unheard(times[i - 1]!, times[i]!) / pace;
+    return i + missing;
+  });
+};
 
 /** Where each phrase that is said exactly once is said. */
 const indexTranscript = (words: TranscriptWord[]): Map<string, number> => {
@@ -189,78 +233,125 @@ const indexTranscript = (words: TranscriptWord[]): Map<string, number> => {
   return index;
 };
 
+/** So many words of the book can be so many heard ones, or the other way around. */
+const withSlack = (words: number): number => Math.ceil(words * 1.3) + 5;
+
 const median = (values: number[]): number =>
   [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!;
 
+/** How many words are heard right before or right after one, up to so many. */
+const countNextTo = (numbers: number[], at: number, step: 1 | -1, most: number): number => {
+  let count = 0;
+  while (count < most) {
+    const next = numbers[at + step * (count + 1)];
+    if (next === undefined || Math.abs(next - numbers[at]!) > count + 1.5) break;
+    count += 1;
+  }
+  return count;
+};
+
 /**
- * The stretch of the transcript a section is read in, found by its text alone:
- * neither the order of the files nor the chapter mapping has to be right.
+ * Where in the transcript a section is read, found by its text alone: neither
+ * the order of the files nor the chapter mapping has to be right. In several
+ * parts, if there is something between them that wasn't heard.
  */
 const locate = (
   section: IndexedSection,
   transcript: Map<string, number>,
-  wordCount: number,
-): Region | null => {
+  numbers: number[],
+): Region[] => {
   const { norms } = section;
   const hits: PhraseHit[] = [];
   for (let i = 0; i + GRAM <= norms.length; i += 1) {
     const at = transcript.get(gramAt(norms, i));
     if (at !== undefined && at >= 0) hits.push({ token: i, at });
   }
-  if (hits.length < minHits(norms.length)) return null;
+  if (hits.length < minHits(norms.length)) return [];
   // A phrase quoted elsewhere in the book lands far from the others.
-  const center = median(hits.map(({ token, at }) => at - token));
+  const center = median(hits.map(({ token, at }) => numbers[at]! - token));
   const slack = Math.max(50, norms.length * 0.3);
-  const near = hits.filter(({ token, at }) => Math.abs(at - token - center) <= slack);
+  const near = hits.filter(({ token, at }) => Math.abs(numbers[at]! - token - center) <= slack);
   // One that is repeated nearby is out of order.
-  const chain = longestForwardChain(near.map(({ token, at }) => [token, at]));
-  if (!chain.length) return null;
-  const [first, last] = [chain[0]!, chain.at(-1)!].map(([token, at]) => ({ token, at })) as [
-    PhraseHit,
-    PhraseHit,
-  ];
-  // The rest of the section before its first hit and after its last one.
-  const before = Math.min(first.token, MAX_EDGE_WORDS);
-  const after = Math.min(norms.length - last.token, MAX_EDGE_WORDS);
-  return {
-    first,
-    last,
-    from: Math.max(0, first.at - Math.ceil(before * 1.3) - 5),
-    to: Math.min(wordCount, last.at + Math.ceil(after * 1.3) + 5),
-  };
+  const parts: PhraseHit[][] = [];
+  for (const [token, at] of longestForwardChain(near.map((hit) => [hit.token, hit.at]))) {
+    const last = parts.at(-1)?.at(-1);
+    if (last && numbers[at]! - numbers[last.at]! - (at - last.at) < 1)
+      parts.at(-1)!.push({ token, at });
+    else parts.push([{ token, at }]);
+  }
+  return parts.map((part) => {
+    const [first, last] = [part[0]!, part.at(-1)!];
+    // The rest of the section before its first hit and after its last one.
+    const before = withSlack(Math.min(first.token, MAX_EDGE_WORDS));
+    const after = withSlack(Math.min(norms.length - last.token, MAX_EDGE_WORDS));
+    return {
+      first,
+      last,
+      from: first.at - countNextTo(numbers, first.at, -1, before),
+      to: last.at + countNextTo(numbers, last.at, 1, after - 1) + 1,
+    };
+  });
 };
+
+interface SectionSegment extends AlignedSectionSegment {
+  track: number;
+  /** Where its text is in the section's. */
+  startOffset: number;
+  endOffset: number;
+}
 
 interface AlignedSection {
   section: IndexedSection;
-  segments: (AlignedSectionSegment & { track: number })[];
+  segments: SectionSegment[];
   matchedRatio: number;
+  isPartial?: boolean;
 }
 
 const alignSection = (
   section: IndexedSection,
   words: TranscriptWord[],
-  region: Region,
+  numbers: number[],
+  parts: Region[],
+  isPartial: boolean,
 ): AlignedSection | null => {
-  const heard = words.slice(region.from, region.to);
   const { tokens, norms } = section;
-  const mapping = alignTokens(
-    norms,
-    heard.map(({ norm }) => norm),
-  );
+  const [{ first, from: heardFrom }, { last, to: heardTo }] = [parts[0]!, parts.at(-1)!];
+  /** The heard word each word of the section is, or -1. */
+  const mapping = new Int32Array(tokens.length).fill(-1);
+  const align = (start: number, end: number, from: number, to: number) => {
+    const heard = words.slice(from, to).map(({ norm }) => norm);
+    for (const [i, at] of alignTokens(norms.slice(start, end), heard).entries()) {
+      if (at >= 0) mapping[start + i] = from + at;
+    }
+  };
+  if (!isPartial) align(0, norms.length, heardFrom, heardTo);
+  let next = 0;
+  for (const [i, part] of (isPartial ? parts : []).entries()) {
+    // Only as much of the text as can be read in these words.
+    const start = Math.max(next, part.first.token - withSlack(part.first.at - part.from));
+    const end = part.last.token + withSlack(part.to - part.last.at);
+    next = Math.min(end, parts[i + 1]?.first.token ?? norms.length);
+    align(start, next, part.from, part.to);
+  }
 
-  const segments: AlignedSection['segments'] = [];
-  let heardTo = 0;
+  const segments: SectionSegment[] = [];
+  /** The words of these sentences that were heard, by their number in the section. */
+  let matched: number[] = [];
+  let readTo = 0;
   for (const [from, to] of sentenceBoundaries(section.text, tokens)) {
-    const spoken: TranscriptWord[] = [];
-    for (let i = from; i <= to; i += 1) {
-      if (mapping[i]! >= 0) spoken.push(heard[mapping[i]!]!);
-    }
+    const tokensHeard: number[] = [];
+    for (let i = from; i <= to; i += 1) if (mapping[i]! >= 0) tokensHeard.push(i);
+    const spoken = tokensHeard.map((i) => words[mapping[i]!]!);
     if (spoken.length < Math.max(1, (to - from + 1) * MIN_SENTENCE_RATIO)) continue;
-    if (from - heardTo > MAX_EDGE_GAP) {
-      if (from > region.last.token) break;
-      if (heardTo <= region.first.token) segments.length = 0;
+    if (from - readTo > MAX_EDGE_GAP) {
+      if (from > last.token) break;
+      if (readTo <= first.token) {
+        segments.length = 0;
+        matched = [];
+      }
     }
-    heardTo = to;
+    readTo = to;
+    matched.push(...tokensHeard);
     // A sentence can run over the end of a file; it plays in the one it is
     // mostly in.
     const track = median(spoken.map((word) => word.track));
@@ -271,17 +362,111 @@ const alignSection = (
       text: section.text.slice(startOffset, endOffset).replace(/\s+/g, ' ').trim(),
       audioHref: '',
       track,
+      startOffset,
+      endOffset,
       clipBegin: own[0]!.start,
       clipEnd: own.at(-1)!.end,
     });
   }
   if (!segments.length) return null;
 
-  return {
-    section,
-    segments,
-    matchedRatio: mapping.filter((at) => at >= 0).length / tokens.length,
+  const matchedRatio = mapping.filter((at) => at >= 0).length / tokens.length;
+  if (!isPartial)
+    return matchedRatio >= MIN_MATCHED_RATIO ? { section, segments, matchedRatio } : null;
+
+  // Around a part that is read, the section starts or ends, or nobody listened.
+  // Where one is only quoted, something else is said.
+  const [opening, closing] = [matched[0]!, matched.at(-1)!];
+  const [since, until] = [mapping[opening]!, mapping[closing]!];
+  const others =
+    countNextTo(numbers, since, -1, Math.min(opening, MAX_EDGE_WORDS)) +
+    countNextTo(numbers, until, 1, Math.min(tokens.length - 1 - closing, MAX_EDGE_WORDS));
+  const isRead =
+    matched.length >= Math.max(MIN_PARTIAL_WORDS, (until - since + 1 + others) * MIN_MATCHED_RATIO);
+  return isRead ? { section, segments, matchedRatio, isPartial } : null;
+};
+
+/**
+ * Gives the sentences read where nobody listened yet a time too, by the length
+ * of their text: between the ones heard, and from there to where the section is
+ * expected to begin and end. So it plays through before all of it is heard.
+ */
+const guessRest = (
+  { section: { text, tokens }, segments }: AlignedSection,
+  tracks: TranscribedTrack[],
+  expected: AudiobookAlignmentSpan[] = [],
+): SectionSegment[] => {
+  /** The edge of a part that was heard cuts off the sentence there. */
+  const isCut = ({ track, clipBegin, clipEnd }: SectionSegment) =>
+    tracks[track]!.covered.some(
+      ([from, to]) =>
+        (from > 0 && Math.abs(clipBegin - from) < 1) ||
+        (to < tracks[track]!.duration && Math.abs(to - clipEnd) < 1),
+    );
+  const heard = segments.filter((segment) => !isCut(segment));
+  if (!heard.length) return [];
+  const starts = startsOf(tracks);
+  const trackOf = (href?: string) => tracks.findIndex(({ audioHref }) => audioHref === href);
+  const timeOf = (track: number, seconds: number) => (starts[track] ?? NaN) + seconds;
+  const [first, last] = [heard[0]!, heard.at(-1)!];
+  const begin = timeOf(first.track, first.clipBegin);
+  const end = timeOf(last.track, last.clipEnd);
+  const pace = (end - begin) / (last.endOffset - first.startOffset);
+  const [opening, closing] = [expected[0], expected.at(-1)];
+  const before = begin - timeOf(trackOf(opening?.audioHref), opening?.begin ?? 0);
+  const after = timeOf(trackOf(closing?.audioHref), closing?.end ?? 0) - end;
+  /**
+   * How long it takes to read this far on, of all there is on that side: at the
+   * pace heard, and more and more as the time there is for it says, if it is likely.
+   */
+  const timeFor = (length: number, all: number, time: number) => {
+    const guess = all * pace;
+    const isLikely = time >= guess / 2 && time <= guess * 1.5 + MAX_LEAD_SEC;
+    return length * pace + (isLikely ? (time - guess) * (length / all) ** 2 : 0);
   };
+  const total = starts.at(-1)! + tracks.at(-1)!.duration;
+  let next = 0;
+  const timeAt = (offset: number) => {
+    const [left, right] = [first.startOffset - offset, offset - last.endOffset];
+    if (left >= 0) return Math.max(0, begin - timeFor(left, first.startOffset, before));
+    if (right >= 0) {
+      return Math.min(total, end + timeFor(right, text.length - last.endOffset, after));
+    }
+    while (heard[next]!.startOffset < offset) next += 1;
+    const [a, b] = [heard[next - 1]!, heard[next]!];
+    const since = timeOf(a.track, a.clipEnd);
+    const share = (offset - a.endOffset) / (b.startOffset - a.endOffset);
+    return since + (timeOf(b.track, b.clipBegin) - since) * share;
+  };
+
+  const known = new Map(segments.map((segment) => [segment.startOffset, segment]));
+  return sentenceBoundaries(text, tokens).flatMap(([from, to]) => {
+    const startOffset = tokens[from]!.startOffset;
+    const endOffset = sentenceEnd(text, tokens[to]!.endOffset);
+    const segment = known.get(startOffset);
+    if (segment && !isCut(segment)) return [segment];
+    const [clipBegin, clipEnd] = [timeAt(startOffset), timeAt(endOffset)];
+    // The file it is mostly in.
+    const track = starts.findLastIndex((start) => start <= (clipBegin + clipEnd) / 2);
+    const { audioHref, duration } = tracks[track]!;
+    const clip = {
+      clipBegin: Math.max(0, clipBegin - starts[track]!),
+      clipEnd: Math.min(duration, clipEnd - starts[track]!),
+    };
+    // Somebody listened there, and it wasn't said.
+    if (!segment && isCovered(tracks[track]!, clip.clipBegin, clip.clipEnd)) return [];
+    return [
+      {
+        text: text.slice(startOffset, endOffset).replace(/\s+/g, ' ').trim(),
+        audioHref,
+        track,
+        startOffset,
+        endOffset,
+        ...clip,
+        isGuess: true as const,
+      },
+    ];
+  });
 };
 
 /**
@@ -294,7 +479,7 @@ const closeGaps = (
   tracks: TranscribedTrack[],
   timed: AudiobookAlignmentSpan[],
 ): void => {
-  const byTrack = new Map<number, AlignedSection['segments']>();
+  const byTrack = new Map<number, SectionSegment[]>();
   const opensSection = new Set<AlignedSectionSegment>();
   for (const { segments } of sections) {
     let previous = -1;
@@ -337,15 +522,15 @@ const closeGaps = (
  * phrase found to the last, and as far around them as the rest of its text takes.
  */
 const isHeard = (
-  { first, last }: Region,
+  parts: Region[],
   tokenCount: number,
   words: TranscriptWord[],
   tracks: TranscribedTrack[],
 ): boolean => {
+  const [{ first }, { last }] = [parts[0]!, parts.at(-1)!];
   const [opening, closing] = [words[first.at]!, words[last.at]!];
   const missingStart = tokenCount * MAX_MISSING_START * SECONDS_PER_WORD;
-  let offset = 0;
-  const offsets = tracks.map(({ duration }) => (offset += duration) - duration);
+  const offsets = startsOf(tracks);
   const begin = offsets[opening.track]! + opening.start - first.token * SECONDS_PER_WORD;
   const end =
     offsets[closing.track]! + closing.start + (tokenCount - last.token) * SECONDS_PER_WORD;
@@ -377,7 +562,8 @@ const spansOf = (segments: AlignedSectionSegment[]): AudiobookAlignmentSpan[] =>
  * Works from the text alone, so one file for the book, one per chapter, several
  * per chapter and files in any order all come out the same. Can be called again
  * as more of the recording is transcribed: a section is only returned once the
- * audio it is read in is there from start to end.
+ * audio it is read in is there from start to end, or with what is known of it if
+ * `isPartial` asks for that.
  */
 export const alignBook = (
   sections: BookTextSection[],
@@ -386,21 +572,26 @@ export const alignBook = (
 ): AlignmentFile[] => {
   const words = flattenTracks(tracks);
   const transcript = indexTranscript(words);
+  const numbers = numberWords(words, tracks);
 
   const aligned: AlignedSection[] = [];
   for (const input of sections) {
     const section = indexSection(input);
     if (!section.tokens.length) continue;
-    const region = locate(section, transcript, words.length);
-    if (!region || !isHeard(region, section.tokens.length, words, tracks)) continue;
-    const result = alignSection(section, words, region);
-    if (result && result.matchedRatio >= MIN_MATCHED_RATIO) aligned.push(result);
+    const parts = locate(section, transcript, numbers);
+    if (!parts.length) continue;
+    const isPartial = !isHeard(parts, section.tokens.length, words, tracks);
+    if (isPartial && !options.isPartial) continue;
+    const result = alignSection(section, words, numbers, parts, isPartial);
+    if (!result) continue;
+    if (isPartial) result.segments = guessRest(result, tracks, options.expected);
+    if (result.segments.length) aligned.push(result);
   }
 
   closeGaps(aligned, tracks, options.timed ?? []);
 
-  return aligned.map(({ section, segments, matchedRatio }) => {
-    const timed = segments.map(({ track, ...segment }) => ({
+  return aligned.map(({ section, segments, matchedRatio, isPartial }) => {
+    const timed = segments.map(({ track, startOffset: _, endOffset: __, ...segment }) => ({
       ...segment,
       audioHref: tracks[track]!.audioHref,
     }));
@@ -410,7 +601,8 @@ export const alignBook = (
       bookHash: options.bookHash,
       source: options.source,
       matchedRatio,
-      spans: spansOf(timed),
+      spans: spansOf(timed.filter(({ isGuess }) => !isGuess)),
+      ...(isPartial ? { estimate: spansOf(timed) } : {}),
       segments: timed,
       updatedAt: Date.now(),
     };

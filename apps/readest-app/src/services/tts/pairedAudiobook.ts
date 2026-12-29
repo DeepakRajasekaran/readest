@@ -2,7 +2,12 @@ import type { BookDoc, TOCItem } from '@/libs/document';
 import { collectAudiobookTextChaptersWithFallback } from '@/services/audiobook/autoMatch';
 import { buildMediaOverlaySectionFromAlignment } from '@/services/audiobook/align/tokenAligner';
 import type { AlignmentFile } from '@/services/audiobook/sidecars/types';
-import type { AudiobookChapter, AudiobookFile, PairedAudiobook } from '@/types/book';
+import type {
+  AudiobookAlignmentSpan,
+  AudiobookChapter,
+  AudiobookFile,
+  PairedAudiobook,
+} from '@/types/book';
 import { MediaOverlaySection, type NarrationPar } from './mediaOverlay/MediaOverlaySection';
 
 interface PairedChapterEntry {
@@ -131,7 +136,8 @@ const alignedSpan = (
   sectionIndex: number,
   offsets: Map<string, number>,
 ): RecordingSpan | null => {
-  const spans = association.alignments?.[getSectionKey(book, sectionIndex)]?.spans ?? [];
+  const ref = association.alignments?.[getSectionKey(book, sectionIndex)];
+  const spans = ref?.estimate ?? ref?.spans ?? [];
   const known = spans.filter(({ audioHref }) => offsets.has(audioHref));
   if (!known.length) return null;
   return {
@@ -305,21 +311,22 @@ const isReadElsewhere = (
   return taken >= (clipEnd - clipBegin) / 2;
 };
 
-interface NarratedSpan {
+interface NarratedSpan extends AudiobookAlignmentSpan {
   sectionIndex: number;
-  audioHref: string;
-  begin: number;
-  end: number;
 }
 
 /** What each section plays: its timed text where there is one, else its mapped audio. */
 const narratedSpans = (book: BookDoc, association: PairedAudiobook): NarratedSpan[] => {
   const spans: NarratedSpan[] = [];
+  const estimated: NarratedSpan[] = [];
   for (const sectionIndex of book.sections.keys()) {
     const alignment = association.alignments?.[getSectionKey(book, sectionIndex)];
     for (const span of alignment?.spans ?? []) spans.push({ sectionIndex, ...span });
+    for (const span of alignment?.estimate ?? []) estimated.push({ sectionIndex, ...span });
   }
   const timed = new Set(spans.map(({ sectionIndex }) => sectionIndex));
+  // What was heard is certain, so it goes first.
+  spans.push(...estimated);
   for (const entry of pairedChapterEntries(book, association)) {
     if (timed.has(entry.sectionIndex)) continue;
     spans.push({
@@ -332,27 +339,13 @@ const narratedSpans = (book: BookDoc, association: PairedAudiobook): NarratedSpa
   return spans;
 };
 
-/**
- * Returns the primary audio file and `[clipBegin, clipEnd]` span mapped to a
- * spine section, exact or not.
- */
-export const getPairedSectionAudioSpan = (
+/** What of the recording a section plays, exact or not. */
+export const narratedSectionSpans = (
   book: BookDoc,
   association: PairedAudiobook,
   sectionIndex: number,
-): { audioFile: AudiobookFile; clipBegin: number; clipEnd: number } | null => {
-  const matches = pairedChapterEntries(book, association).filter(
-    (entry) => entry.sectionIndex === sectionIndex,
-  );
-  if (!matches.length) return null;
-  const first = matches[0]!;
-  const last = matches.at(-1)!;
-  return {
-    audioFile: first.audioFile,
-    clipBegin: first.clipBegin,
-    clipEnd: last.audioFile.id === first.audioFile.id ? last.clipEnd : first.clipEnd,
-  };
-};
+): AudiobookAlignmentSpan[] =>
+  narratedSpans(book, association).filter((span) => span.sectionIndex === sectionIndex);
 
 /** The section read at a moment of the recording, or -1. */
 export const narratedSectionAt = (
@@ -542,7 +535,10 @@ export const loadPairedAudiobookSection = (
   // and words in lockstep with the recording!
   if (loadedAlignment?.segments.length) {
     const exact = buildMediaOverlaySectionFromAlignment(loadedAlignment, doc, lang);
-    if (exact) return exact;
+    if (exact) {
+      exact.alignment = loadedAlignment;
+      return exact;
+    }
   }
 
   const allToc = collectAudiobookTextChaptersWithFallback(book);

@@ -13,6 +13,7 @@ import {
   tracksFromSidecars,
 } from '@/services/audiobook/sidecars/sidecarTracks';
 import type { EnvConfigType } from '@/services/environment';
+import { asTTSController, ttsSessionManager } from '@/services/tts/TTSSessionManager';
 import type { AudiobookAlignmentRef, AudiobookSidecar, PairedAudiobook } from '@/types/book';
 import type { AppService } from '@/types/system';
 import { getBookLangCode } from '@/utils/book';
@@ -158,7 +159,11 @@ export const useAudiobookTextSyncStore = create<AudiobookTextSyncState>((set, ge
         audiobook,
         tracks,
         ...(transcriber ? { transcriber } : {}),
-        sectionIndex: useReaderStore.getState().getProgress(bookKey)?.index,
+        sectionIndex: () => useReaderStore.getState().getProgress(bookKey)?.index,
+        voiceAt: () => {
+          const session = ttsSessionManager.getSessionByHash(bookHash);
+          return asTTSController(session?.controller)?.getRecordingPosition() ?? null;
+        },
         signal: abort.signal,
         onProgress: ({ done, total }) => {
           if (!transcriber) return;

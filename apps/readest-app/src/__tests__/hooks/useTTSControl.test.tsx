@@ -1034,6 +1034,30 @@ describe('useTTSControl back-to-position prompt', () => {
   });
 });
 
+describe('useTTSControl while the text of a recording is timed', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('shows the buttons that go with how its text is timed now', async () => {
+    ttsControllerInstances.length = 0;
+    pendingInitResolvers.length = 0;
+    render(<ApiHarness />);
+    await act(async () => {
+      const started = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
+      await started;
+    });
+    expect(hookApi!.audioTransport).toBe(false);
+    const { usesAudioTransport } = ttsControllerInstances[0] as {
+      usesAudioTransport: ReturnType<typeof vi.fn>;
+    };
+    usesAudioTransport.mockReturnValue(true);
+    await waitFor(() => expect(hookApi!.audioTransport).toBe(true));
+  });
+});
+
 describe('useTTSControl tts-sync-request (mode-entry replay)', () => {
   beforeEach(() => {
     ttsControllerInstances.length = 0;

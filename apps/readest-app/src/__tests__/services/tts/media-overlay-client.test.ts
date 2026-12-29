@@ -597,6 +597,26 @@ describe('MediaOverlayClient playback', () => {
     expect(audio().paused).toBe(true);
   });
 
+  // New timings of a paired audiobook change over in the middle of a clip.
+  test('a handover in the middle of a clip goes on where the recording is', async () => {
+    await setup();
+    const abort = new AbortController();
+    const playing = client.speak(section.ssmlForBlock(1)!, abort.signal);
+    await playing.next();
+    const stopped = playing.next();
+    audio().advanceTo(4.5);
+    const pause = vi.spyOn(audio(), 'pause');
+    const seeks = [...audio().seeks];
+
+    abort.abort();
+    await client.stop(true);
+    await stopped;
+    await client.speak(section.ssmlForBlock(1)!, new AbortController().signal).next();
+
+    expect(pause).not.toHaveBeenCalled();
+    expect(audio().seeks).toEqual(seeks);
+  });
+
   test('a block that nothing takes over is silenced rather than left running', async () => {
     vi.useFakeTimers();
     try {
@@ -1247,6 +1267,19 @@ describe('MediaOverlayClient transport', () => {
   test('has no position before playback starts', async () => {
     await setup();
     expect(client.getChunkPosition()).toBeNull();
+    expect(client.getSoundingPosition()).toBeNull();
+  });
+
+  test('tells where the recording is, also when it ran past the clip', async () => {
+    await setup();
+    const iter = client.speak(section.ssmlForBlock(0, '1')!, new AbortController().signal);
+    await iter.next();
+
+    audio().advanceTo(9);
+    expect(client.getSoundingPosition()).toEqual({ audioHref: 'OEBPS/ch1.mp3', seconds: 9 });
+
+    await client.pause();
+    expect(client.getSoundingPosition()).toBeNull();
   });
 
   test('applies a rate change to audio already in flight', async () => {

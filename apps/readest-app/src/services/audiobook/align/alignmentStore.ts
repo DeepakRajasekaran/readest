@@ -29,6 +29,7 @@ export const saveSectionAlignment = async (
     confidence: alignment.matchedRatio,
     updatedAt: alignment.updatedAt,
     spans: alignment.spans,
+    ...(alignment.estimate ? { estimate: alignment.estimate } : {}),
   };
 };
 

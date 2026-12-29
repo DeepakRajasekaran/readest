@@ -330,6 +330,83 @@ describe('alignBook', () => {
       expect(other!.estimate![0]!.end).toBeGreaterThan(600);
     });
 
+    test('is not guessed to begin while its credits are read', () => {
+      const credits = 30;
+      const duration = whole.duration + credits;
+      const words = hear([60, 120]).words.map(({ text, start, end }) => ({
+        text,
+        start: start + credits,
+        end: end + credits,
+      }));
+      const track: TranscribedTrack = {
+        audioHref: 'book.mp3',
+        duration,
+        words,
+        covered: [[60 + credits, 120 + credits]],
+      };
+      const expected = [{ audioHref: 'book.mp3', begin: 0, end: duration }];
+      const [alignment] = alignBook([chapter], [track], { ...options, isPartial, expected });
+      const [first, second] = alignment!.segments;
+      // Whoever goes to the chapter hears all of it.
+      expect(first!.clipBegin).toBe(0);
+      const start = credits + wordCount(first!.text) * SECONDS_PER_WORD;
+      expect(Math.abs(second!.clipBegin - start)).toBeLessThan(20);
+      expect(alignment!.segments.at(-1)!.clipEnd).toBeCloseTo(duration, 0);
+    });
+
+    describe('of which only a slowly read opening was heard', () => {
+      const SLOW = 1.2;
+      const opening = wordCount(chapter.text.split('. ').slice(0, 2).join('. '));
+      /** The same recording, with something said first and the opening taking its time. */
+      const slowly = (said: number) => {
+        const words = [...read([createBook(1, 40, 5)[0]!.text]).slice(0, said), ...whole.words];
+        let time = 0;
+        return words.map(({ text }, i) => {
+          const start = time;
+          time += i >= said && i < said + opening ? SLOW : SECONDS_PER_WORD;
+          return { text, start, end: time };
+        });
+      };
+      const record = (said: number) => {
+        const words = slowly(said);
+        const heardTo = words[said + opening]!.start;
+        const file = { audioHref: 'book.mp3', duration: words.at(-1)!.end };
+        const next = { audioHref: 'next.mp3', duration: 3000, words: [], covered: [] };
+        const track: TranscribedTrack = {
+          ...file,
+          words: words.filter(({ start }) => start < heardTo),
+          covered: [[0, heardTo]],
+        };
+        return { words, tracks: [track, next], file };
+      };
+
+      test('fills the time its audio takes', () => {
+        const { words, tracks, file } = record(30);
+        const expected = [{ audioHref: file.audioHref, begin: 0, end: file.duration }];
+        const [alignment] = alignBook([chapter], tracks, { ...options, isPartial, expected });
+        expect(alignment!.estimate!.map(({ audioHref }) => audioHref)).toEqual(['book.mp3']);
+        let word = 30;
+        const starts = new Map<string, number>();
+        for (const sentence of chapter.text.split(/(?<=\.) /)) {
+          starts.set(sentence, words[word]!.start);
+          word += wordCount(sentence);
+        }
+        const errors = alignment!.segments.map(({ text, clipBegin }) =>
+          Math.abs(clipBegin - starts.get(text)!),
+        );
+        expect(errors.length).toBeGreaterThan(190);
+        expect(Math.max(...errors)).toBeLessThan(15);
+      });
+
+      test('goes on at the pace of all that was said, if nobody knows how long it is', () => {
+        const { tracks, file } = record(100);
+        const [alignment] = alignBook([chapter], tracks, { ...options, isPartial });
+        const [here, there] = alignment!.estimate!;
+        expect(here!.audioHref).toBe('book.mp3');
+        expect(there?.end ?? 0).toBeLessThan(file.duration / 2);
+      });
+    });
+
     test('has every part of it that was heard, however much is missing between them', () => {
       const parts: [number, number][] = [
         [0, 240],

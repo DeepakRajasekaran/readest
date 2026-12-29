@@ -202,13 +202,23 @@ const startsOf = (tracks: TranscribedTrack[]): number[] => {
   return tracks.map(({ duration }) => (total += duration) - duration);
 };
 
+/** How many words were heard where somebody reads, and how long that took. */
+interface Speech {
+  words: number;
+  seconds: number;
+}
+
 /** The number each word would have if nothing before it were missing from the transcript. */
-const numberWords = (words: TranscriptWord[], tracks: TranscribedTrack[]): number[] => {
+const numberWords = (
+  words: TranscriptWord[],
+  tracks: TranscribedTrack[],
+): { numbers: number[]; speech: Speech } => {
   const starts = startsOf(tracks);
   const times = words.map(({ track, start }) => starts[track]! + start);
   const gaps = times.slice(1).map((time, i) => time - times[i]!);
   const spoken = gaps.filter((gap) => gap <= MAX_PAUSE_SEC);
-  const pace = spoken.reduce((sum, gap) => sum + gap, 0) / spoken.length || SECONDS_PER_WORD;
+  const speech = { words: spoken.length, seconds: spoken.reduce((sum, gap) => sum + gap, 0) };
+  const pace = speech.seconds / speech.words || SECONDS_PER_WORD;
   const unheard = (from: number, to: number) =>
     tracks.reduce((sum, { covered, duration }, i) => {
       const [begin, end] = [Math.max(from - starts[i]!, 0), Math.min(to - starts[i]!, duration)];
@@ -216,10 +226,11 @@ const numberWords = (words: TranscriptWord[], tracks: TranscribedTrack[]): numbe
       return sum + Math.max(0, end - begin - heard.reduce((all, part) => all + part, 0));
     }, 0);
   let missing = 0;
-  return words.map((_, i) => {
+  const numbers = words.map((_, i) => {
     if (i && gaps[i - 1]! > MAX_PAUSE_SEC) missing += unheard(times[i - 1]!, times[i]!) / pace;
     return i + missing;
   });
+  return { numbers, speech };
 };
 
 /** Where each phrase that is said exactly once is said. */
@@ -394,6 +405,7 @@ const alignSection = (
 const guessRest = (
   { section: { text, tokens }, segments }: AlignedSection,
   tracks: TranscribedTrack[],
+  speech: Speech,
   expected: AudiobookAlignmentSpan[] = [],
 ): SectionSegment[] => {
   /** The edge of a part that was heard cuts off the sentence there. */
@@ -411,26 +423,33 @@ const guessRest = (
   const [first, last] = [heard[0]!, heard.at(-1)!];
   const begin = timeOf(first.track, first.clipBegin);
   const end = timeOf(last.track, last.clipEnd);
-  const pace = (end - begin) / (last.endOffset - first.startOffset);
   const [opening, closing] = [expected[0], expected.at(-1)];
-  const before = begin - timeOf(trackOf(opening?.audioHref), opening?.begin ?? 0);
-  const after = timeOf(trackOf(closing?.audioHref), closing?.end ?? 0) - end;
-  /**
-   * How long it takes to read this far on, of all there is on that side: at the
-   * pace heard, and more and more as the time there is for it says, if it is likely.
-   */
+  const expectedBegin = timeOf(trackOf(opening?.audioHref), opening?.begin ?? 0);
+  const expectedEnd = timeOf(trackOf(closing?.audioHref), closing?.end ?? 0);
+  // A few sentences, with the pauses around a heading, don't tell how fast a chapter
+  // is read. The time there is for it does, if what was heard can be a part of that.
+  const expectedPace = (expectedEnd - expectedBegin) / tokens.length;
+  const isLikely =
+    Math.abs(speech.words * expectedPace - speech.seconds) < MAX_LEAD_SEC + speech.seconds / 3;
+  const secondsPerWord = isLikely ? expectedPace : speech.seconds / speech.words;
+  const pace = (secondsPerWord * tokens.length) / text.length;
+  /** How long it takes to read this far on, of all there is on that side. */
   const timeFor = (length: number, all: number, time: number) => {
-    const guess = all * pace;
-    const isLikely = time >= guess / 2 && time <= guess * 1.5 + MAX_LEAD_SEC;
-    return length * pace + (isLikely ? (time - guess) * (length / all) ** 2 : 0);
+    const missing = all * pace - time;
+    const isThere = Math.abs(missing) < 2 * MAX_LEAD_SEC && missing < (all * pace) / 3;
+    if (!isThere) return length * pace;
+    // It starts and ends with its audio, so that nothing is skipped. What is left
+    // over are credits: more time on their side, and less on the other one.
+    return length === all ? time : length * Math.min(pace, time / all);
   };
   const total = starts.at(-1)! + tracks.at(-1)!.duration;
   let next = 0;
   const timeAt = (offset: number) => {
     const [left, right] = [first.startOffset - offset, offset - last.endOffset];
-    if (left >= 0) return Math.max(0, begin - timeFor(left, first.startOffset, before));
+    if (left >= 0)
+      return Math.max(0, begin - timeFor(left, first.startOffset, begin - expectedBegin));
     if (right >= 0) {
-      return Math.min(total, end + timeFor(right, text.length - last.endOffset, after));
+      return Math.min(total, end + timeFor(right, text.length - last.endOffset, expectedEnd - end));
     }
     while (heard[next]!.startOffset < offset) next += 1;
     const [a, b] = [heard[next - 1]!, heard[next]!];
@@ -572,7 +591,7 @@ export const alignBook = (
 ): AlignmentFile[] => {
   const words = flattenTracks(tracks);
   const transcript = indexTranscript(words);
-  const numbers = numberWords(words, tracks);
+  const { numbers, speech } = numberWords(words, tracks);
 
   const aligned: AlignedSection[] = [];
   for (const input of sections) {
@@ -584,7 +603,7 @@ export const alignBook = (
     if (isPartial && !options.isPartial) continue;
     const result = alignSection(section, words, numbers, parts, isPartial);
     if (!result) continue;
-    if (isPartial) result.segments = guessRest(result, tracks, options.expected);
+    if (isPartial) result.segments = guessRest(result, tracks, speech, options.expected);
     if (result.segments.length) aligned.push(result);
   }
 

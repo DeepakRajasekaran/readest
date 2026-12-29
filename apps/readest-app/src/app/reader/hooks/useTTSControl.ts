@@ -24,6 +24,7 @@ import { getTTSTargetLang } from '@/services/translators/utils';
 import { DEFAULT_PARAGRAPH_GAP_SEC, TTSLoopState } from '@/services/tts/TTSController';
 import { scaleGapForRate } from '@/services/tts/gap';
 import { MEDIA_OVERLAY_VOICE_ID } from '@/services/tts/mediaOverlay';
+import { FoliateView } from '@/types/view';
 import { eventDispatcher } from '@/utils/event';
 import { MEDIA_HIGHLIGHT_KEY } from '@/utils/shortcutKeys';
 import { genSSMLRaw, parseSSMLLang } from '@/utils/ssml';
@@ -256,6 +257,51 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     return true;
   };
 
+  // A recording goes where the reader went, to `range` or else to the page
+  // shown. False for a section without audio: it stays where it is.
+  const takeRecordingAlong = async (plays: boolean, range?: Range) => {
+    const ttsController = ttsControllerRef.current;
+    const view = getView(bookKey);
+    if (!ttsController || !view) return false;
+    const { primaryIndex } = view.renderer;
+    const section = ttsController.narratedSectionFrom(primaryIndex);
+    const isShown = section === primaryIndex;
+    if (!isShown) {
+      // The title page of a part is seldom read aloud: its first chapter plays.
+      let last = plays ? view.lastLocation?.tocItem : null;
+      if (section < 0 || !last?.subitems?.length) return false;
+      while (last.subitems?.length) last = last.subitems.at(-1)!;
+      const end = await view.resolveNavigation(last.href);
+      if (section > (end?.index ?? -1)) return false;
+    }
+    followingTTSLocationRef.current = true;
+    sectionChangingTimestampRef.current = Date.now();
+    setShowBackToCurrentTTSLocation(false);
+    const place = isShown ? (range ?? view.lastLocation?.range) : null;
+    await ttsController.goToPlace(section, place, plays);
+    return true;
+  };
+
+  const handleChapterChosen = async (event: CustomEvent) => {
+    const { view, href } = event.detail as { view: FoliateView; href?: string };
+    if (!ttsControllerRef.current || view !== getView(bookKey)) return;
+    const place = href ? await view.resolveNavigation(href) : null;
+    const { primaryIndex } = view.renderer;
+    // Another chapter was chosen before this one was there.
+    if (place && place.index !== primaryIndex) return;
+    // A link into the section names an element of it.
+    const doc = view.renderer.getContents().find((x) => x.index === primaryIndex)?.doc;
+    const anchor = doc && (place?.anchor?.(doc) as Range | Element | 0 | null | undefined);
+    let range: Range | undefined;
+    if (anchor && 'startContainer' in anchor) {
+      range = anchor;
+    } else if (anchor) {
+      range = doc.createRange();
+      range.selectNodeContents(anchor);
+    }
+    await takeRecordingAlong(playbackStateRef.current === 'playing', range);
+  };
+
   const handleTTSTogglePlay = async (event: CustomEvent) => {
     const detail = event.detail as { bookKey: string } | undefined;
     if (detail?.bookKey !== bookKey || toggleStart()) return;
@@ -285,6 +331,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     eventDispatcher.on('tts-forward', handleTTSForward);
     eventDispatcher.on('tts-backward', handleTTSBackward);
     eventDispatcher.on('tts-toggle-play', handleTTSTogglePlay);
+    eventDispatcher.on('chapter-chosen', handleChapterChosen);
     eventDispatcher.on('tts-set-rate', handleTTSSetRate);
     eventDispatcher.on('tts-highlight', handleTTSHighlight);
     eventDispatcher.on('tts-sync-request', handleTTSSyncRequest);
@@ -295,6 +342,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
       eventDispatcher.off('tts-forward', handleTTSForward);
       eventDispatcher.off('tts-backward', handleTTSBackward);
       eventDispatcher.off('tts-toggle-play', handleTTSTogglePlay);
+      eventDispatcher.off('chapter-chosen', handleChapterChosen);
       eventDispatcher.off('tts-set-rate', handleTTSSetRate);
       eventDispatcher.off('tts-highlight', handleTTSHighlight);
       eventDispatcher.off('tts-sync-request', handleTTSSyncRequest);
@@ -1574,6 +1622,8 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
       setIsPlaying(true);
       setIsPaused(false);
       emitPlaybackState('playing');
+      // The reader turned to another page meanwhile.
+      if (!followingTTSLocationRef.current && (await takeRecordingAlong(true))) return;
       // start for forward/backward/setvoice-paused
       // set rate don't pause the tts
       if (ttsController.state === 'paused') {

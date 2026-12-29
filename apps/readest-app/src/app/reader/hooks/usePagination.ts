@@ -18,7 +18,7 @@ import {
 import { getCachedEinkRefreshSupported, refreshEinkScreen } from '@/utils/bridge';
 import { getReadingRulerMoveDirection } from '../utils/readingRuler';
 import { isPageOverflowing } from '../utils/pageOverflow';
-import { isTurnTaken } from '../utils/readerTurn';
+import { isTurnTaken, turnSection } from '../utils/readerTurn';
 import { isDragPastPanEdge } from '../utils/turnGestureArena';
 import { hasReaderControlsOverlay, subscribeReaderOverlays } from '../utils/readerOverlay';
 import { useTouchInterceptor } from './useTouchInterceptor';
@@ -314,11 +314,7 @@ export const viewPagination = (
     const distance = size - scrollingOverlap;
     switch (mode) {
       case 'section':
-        if (side === 'left' || side === 'up') {
-          return view.renderer.prevSection?.();
-        } else {
-          return view.renderer.nextSection?.();
-        }
+        return turnSection(view, side === 'right' || side === 'down');
       case 'pan':
       case 'page':
       default: {
@@ -355,11 +351,7 @@ export const viewPagination = (
   } else {
     switch (mode) {
       case 'section':
-        if (side === 'left' || side === 'up') {
-          return view.renderer.prevSection?.();
-        } else {
-          return view.renderer.nextSection?.();
-        }
+        return turnSection(view, side === 'right' || side === 'down');
       case 'pan':
       case 'page':
       default: {

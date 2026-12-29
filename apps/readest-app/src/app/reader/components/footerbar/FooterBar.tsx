@@ -28,7 +28,7 @@ import { debounce } from '@/utils/debounce';
 import { getChapterScreensVersion, subscribeChapterScreens } from '@/utils/chapterScreens';
 import { getScreenPageFraction, getScreenPageInfo, usesScreenPages } from '../../utils/screenPages';
 import { isForcedMobileLayout } from '../../utils/mobileLayout';
-import { isTurnTaken } from '../../utils/readerTurn';
+import { isTurnTaken, turnSection } from '../../utils/readerTurn';
 import { RSVPControl } from '../rsvp';
 import MobileFooterBar from './MobileFooterBar';
 import DesktopFooterBar from './DesktopFooterBar';
@@ -155,11 +155,11 @@ const FooterBar: React.FC<FooterBarProps> = ({
   }, [view]);
 
   const handleGoPrevSection = useCallback(() => {
-    if (view && !isTurnTaken(view, false)) view.renderer.prevSection?.();
+    if (view && !isTurnTaken(view, false)) turnSection(view, false);
   }, [view]);
 
   const handleGoNextSection = useCallback(() => {
-    if (view && !isTurnTaken(view, true)) view.renderer.nextSection?.();
+    if (view && !isTurnTaken(view, true)) turnSection(view, true);
   }, [view]);
 
   const handleGoBack = useCallback(() => {

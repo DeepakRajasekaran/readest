@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { render, act, cleanup } from '@testing-library/react';
+import { render, act, cleanup, fireEvent, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import type { BookDoc, TOCItem } from '@/libs/document';
@@ -8,6 +8,7 @@ const bookDoc = { sections: [], rendition: {} } as unknown as BookDoc;
 
 // ---------- Shared mutable test state (captured by the mock factories) ----------
 let scrollToIndexSpy: Mock<(arg: unknown) => void>;
+let view: { goTo: Mock<(href: string, options: object) => Promise<void>> } | undefined;
 // Only the FIRST (mount-time) `initialized` callback is captured, mirroring how
 // OverlayScrollbars binds its event handlers when it initializes the viewport.
 // A fix that relied on a fresher render closure would pass against the latest
@@ -21,7 +22,7 @@ let capturedInitialized:
 vi.mock('@/store/readerStore', async () => {
   const { getBookProgress } = await import('@/store/readerProgressStore');
   const state = {
-    getView: () => undefined,
+    getView: () => view,
     getViewSettings: () => ({ isEink: false }),
     getProgress: (key: string) => getBookProgress(key),
   };
@@ -58,7 +59,9 @@ vi.mock('react-virtuoso', async () => {
   return {
     Virtuoso: ReactMod.forwardRef(
       (
-        props: { scrollerRef?: (el: HTMLElement | Window | null) => void },
+        props: Pick<React.HTMLAttributes<HTMLDivElement>, 'role' | 'onKeyDown'> & {
+          scrollerRef?: (el: HTMLElement | Window | null) => void;
+        },
         ref: React.Ref<unknown>,
       ) => {
         ReactMod.useImperativeHandle(ref, () => ({
@@ -67,7 +70,7 @@ vi.mock('react-virtuoso', async () => {
         ReactMod.useEffect(() => {
           props.scrollerRef?.(document.createElement('div'));
         }, []);
-        return null;
+        return <div role={props.role} onKeyDown={props.onKeyDown} />;
       },
     ),
   };
@@ -90,6 +93,8 @@ import TOCView from '@/app/reader/components/sidebar/TOCView';
 import { clearBookProgress, setBookProgress } from '@/store/readerProgressStore';
 // eslint-disable-next-line import/first
 import type { BookProgress } from '@/types/book';
+// eslint-disable-next-line import/first
+import { eventDispatcher } from '@/utils/event';
 
 const setProgress = (progress: { sectionHref: string; location: string }) => {
   act(() => {
@@ -124,6 +129,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  view = undefined;
   vi.unstubAllGlobals();
 });
 
@@ -177,5 +183,22 @@ describe('TOCView follows the reading position', () => {
     setProgress({ sectionHref: 'ch6.html', location: 'epubcfi(/6/14!/4/1:0)' });
 
     expect(scrollToIndexSpy).toHaveBeenCalledWith(expect.objectContaining({ index: 6 }));
+  });
+});
+
+describe('TOCView — a chapter chosen', () => {
+  it('is told of once the book is there', async () => {
+    let arrive!: () => void;
+    view = { goTo: vi.fn(() => new Promise<void>((resolve) => (arrive = resolve))) };
+    const chosen = () =>
+      vi.mocked(eventDispatcher.dispatch).mock.calls.filter(([name]) => name === 'chapter-chosen');
+    render(<TOCView bookKey='book1' bookDoc={bookDoc} toc={makeFlatToc(3)} />);
+
+    fireEvent.keyDown(screen.getByRole('tree'), { key: 'Enter' });
+    expect(view.goTo).toHaveBeenCalledWith('ch0.html', { focus: true });
+    expect(chosen()).toEqual([]);
+
+    await act(async () => arrive());
+    expect(chosen()).toEqual([['chapter-chosen', { view, href: 'ch0.html' }]]);
   });
 });

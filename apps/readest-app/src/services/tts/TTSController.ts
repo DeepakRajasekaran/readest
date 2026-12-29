@@ -356,6 +356,7 @@ export class TTSController extends EventTarget {
   #manifestTexts: string[] = [];
   #currentSentenceIndex: number = -1;
   #moveQueue: Promise<void> = Promise.resolve();
+  #chosenPlace = 0;
   // Set while an utterance has been handed to the client but no audio has been
   // heard from it yet — synthesis, network, decode, or a recording still
   // loading. The first event the speak() iterator yields IS the first audible
@@ -2351,6 +2352,50 @@ export class TTSController extends EventTarget {
   // Where a recording plays, or will play on.
   getRecordingPosition(): { audioHref: string; seconds: number } | null {
     return this.narrationActive ? this.#narrationPosition() : null;
+  }
+
+  // The section a recording reads next from a place in the book: the one there,
+  // or the first one after it that is narrated. -1 without a recording.
+  narratedSectionFrom(sectionIndex: number): number {
+    if (!this.narrationActive) return -1;
+    return this.#findNarratedSection(this.view.book, sectionIndex, 1);
+  }
+
+  // Take the recording to a place the reader chose: it plays on from there, or
+  // waits there for Play, which `plays` says was pressed. Of places chosen in a
+  // row, the last one counts.
+  goToPlace(sectionIndex: number, range?: Range | null, plays = false): Promise<void> {
+    const place = ++this.#chosenPlace;
+    // Set at once: Pause can come before its turn does.
+    if (plays) this.state = 'playing';
+    return this.#moveInTurn(async () => {
+      if (place === this.#chosenPlace) await this.#goToPlace(sectionIndex, range);
+    });
+  }
+
+  async #goToPlace(sectionIndex: number, range?: Range | null): Promise<void> {
+    const section = this.narratedSectionFrom(sectionIndex);
+    if (section < 0) return;
+    // 'stopped' is between two paragraphs or chapters.
+    const isPlaying = !this.state.includes('paused');
+    await this.stop();
+    // As in #seekBy, the controls act on this state while the section loads.
+    this.state = isPlaying ? 'playing' : 'forward-paused';
+    const isThere = await this.#loadInTurn(() => this.#initTTSForSection(section));
+    await this.ensureTimeline();
+    if ((this.state as TTSState) === 'stopped') return;
+    const playing = isThere && (this.state as TTSState) === 'playing';
+    if (!playing) this.state = 'forward-paused';
+    if (!isThere) return;
+    const ssml =
+      range && this.#ttsSectionIndex === sectionIndex
+        ? this.startFromRange(range)
+        : this.#getTts()?.start();
+    await this.#handleNavigationWithSSML(ssml, playing);
+    if (!playing) {
+      this.reapplyCurrentHighlight();
+      this.dispatchEvent(new CustomEvent('tts-seek'));
+    }
   }
 
   // The text of a paired audiobook is timed while it plays. Once more is known

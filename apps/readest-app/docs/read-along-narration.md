@@ -172,6 +172,12 @@ Readest as usual.
 3. To use a synthetic voice for that book instead, pick one from the same Voice
    list. The choice is remembered per book; picking the narrator again returns
    to the recording.
+4. Choose a chapter in the contents, or step to the next or previous one, and the
+   recording goes there. It plays on, or, paused, waits there for Play. Turning
+   pages leaves it playing where it is; after a pause, Play goes on from the page
+   shown. A section without audio never moves it, but the title page of a part
+   leads to the first chapter in it that is narrated. Storyteller's own reader
+   goes by the same rules.
 
 An EPUB whose audio was stripped, leaving its text and SMIL, has no recording
 to play: it offers no narrator, and Read Aloud uses a synthetic voice (#8598).

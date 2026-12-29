@@ -1033,6 +1033,139 @@ describe('a paired audiobook and the reader', () => {
   };
   const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
+  describe('a place chosen in the book', () => {
+    test('the recording plays on from there', async () => {
+      const { controller, audio, starts } = await play();
+      audio.currentTime = 12;
+
+      await controller.goToPlace(2);
+      await vi.waitFor(() => expect(starts).toEqual([0, 45]));
+
+      expect(controller.state).toBe('playing');
+      expect(controller.getSectionIndex()).toBe(2);
+      expect(controller.getRecordingPosition()).toEqual({ audioHref, seconds: 45 });
+      await controller.shutdown();
+    });
+
+    test('a paused recording waits there for Play', async () => {
+      const { controller, audio, starts } = await play();
+      await controller.pause();
+      const seeked = vi.fn();
+      controller.addEventListener('tts-seek', seeked);
+
+      await controller.goToPlace(2);
+      await settle();
+      expect(audio.paused).toBe(true);
+      expect(controller.state).toBe('forward-paused');
+      expect(controller.getRecordingPosition()).toEqual({ audioHref, seconds: 45 });
+      expect(seeked).toHaveBeenCalledOnce();
+
+      await controller.start();
+      await vi.waitFor(() => expect(starts).toEqual([0, 45]));
+      await controller.shutdown();
+    });
+
+    test('Play for it plays it, also when it is already on its way', async () => {
+      const { controller, audio, starts } = await play();
+      await controller.pause();
+
+      void controller.goToPlace(1);
+      await controller.goToPlace(2, null, true);
+      await vi.waitFor(() => expect(starts).toEqual([0, 45]));
+
+      expect(controller.state).toBe('playing');
+      expect(audio.paused).toBe(false);
+      await controller.shutdown();
+    });
+
+    test('it plays on when it was between two paragraphs', async () => {
+      const { controller, starts } = await play();
+      const going = controller.goToPlace(2);
+      controller.state = 'stopped';
+      await going;
+      await vi.waitFor(() => expect(starts).toEqual([0, 45]));
+      await controller.shutdown();
+    });
+
+    test('Pause right after Play holds there', async () => {
+      const { controller, audio, starts } = await play();
+      await controller.pause();
+
+      const going = controller.goToPlace(2, null, true);
+      expect(controller.state).toBe('playing');
+      await controller.pause();
+      await going;
+      await settle();
+
+      expect(controller.state).toBe('forward-paused');
+      expect(audio.paused).toBe(true);
+      expect(starts).toEqual([0]);
+      await controller.shutdown();
+    });
+
+    test('a page further on in a chapter starts about where it is read', async () => {
+      const { controller, view, starts } = await play();
+      const doc = await view.book.sections[2]!.createDocument!();
+      const text = doc.querySelector('p')!.firstChild as Text;
+      const page = doc.createRange();
+      page.setStart(text, 10);
+      page.setEnd(text, text.length);
+      view.renderer.getContents = () => [{ index: 2, doc }] as never;
+
+      await controller.goToPlace(2, page);
+      await vi.waitFor(() => expect(starts).toHaveLength(2));
+
+      // 'Chapter 2' and 10 of the 20 letters after it, of the 15 seconds from 45 s on.
+      expect(starts[1]).toBeCloseTo(45 + (15 * 19) / 29, 5);
+      await controller.shutdown();
+    });
+
+    test('of several places chosen in a row, only the last is gone to', async () => {
+      const { controller, starts } = await play();
+
+      await Promise.all([controller.goToPlace(1), controller.goToPlace(2)]);
+      await vi.waitFor(() => expect(starts).toEqual([0, 45]));
+
+      expect(controller.onSectionChange).toHaveBeenCalledExactlyOnceWith(2);
+      await controller.shutdown();
+    });
+
+    test('Pause while it loads holds there', async () => {
+      const { controller, view, audio, starts } = await play();
+      const { createDocument } = view.book.sections[2]!;
+      let load!: () => void;
+      const loaded = new Promise<void>((resolve) => (load = resolve));
+      view.book.sections[2]!.createDocument = async () => {
+        await loaded;
+        return createDocument!();
+      };
+
+      const going = controller.goToPlace(2);
+      await vi.waitFor(() => expect(controller.getSectionIndex()).toBe(2));
+      await controller.pause();
+      load();
+      await going;
+      await settle();
+
+      expect(controller.state).toBe('forward-paused');
+      expect(audio.paused).toBe(true);
+      expect(starts).toEqual([0]);
+      await controller.shutdown();
+    });
+
+    test('a page without audio belongs to the next section that has some', async () => {
+      const { controller } = await play();
+      expect(controller.narratedSectionFrom(0)).toBe(1);
+      expect(controller.narratedSectionFrom(2)).toBe(2);
+      expect(controller.narratedSectionFrom(3)).toBe(-1);
+
+      await controller.setVoice('edge-tts', 'en');
+      expect(controller.narratedSectionFrom(2)).toBe(-1);
+      expect(controller.getRecordingPosition()).toBeNull();
+      await controller.shutdown();
+    });
+  });
+
   describe('new timings of the chapter playing', () => {
     const SENTENCES = ['One is read.', 'Two is not.', 'Three is read.', 'Four is read.'];
     const timed = (times: ([number, number, 'guess'?] | null)[]) =>

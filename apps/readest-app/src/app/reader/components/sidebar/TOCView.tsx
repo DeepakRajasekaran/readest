@@ -328,11 +328,12 @@ const TOCView: React.FC<{
   }, []);
 
   const handleItemClick = useCallback(
-    (item: TOCItem) => {
+    async (item: TOCItem) => {
       eventDispatcher.dispatch('navigate', { bookKey, href: item.href });
-      if (item.href) {
-        getView(bookKey)?.goTo(item.href, { focus: true });
-      }
+      const view = getView(bookKey);
+      if (!item.href || !view) return;
+      await view.goTo(item.href, { focus: true });
+      eventDispatcher.dispatch('chapter-chosen', { view, href: item.href });
     },
     [bookKey, getView],
   );

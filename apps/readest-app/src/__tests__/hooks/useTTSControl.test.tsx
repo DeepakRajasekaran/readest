@@ -250,6 +250,8 @@ vi.mock('@/services/tts', () => ({
       seekToTime: vi.fn().mockResolvedValue(undefined),
       detachView: vi.fn(),
       attachView: vi.fn().mockResolvedValue(undefined),
+      narratedSectionFrom: vi.fn().mockReturnValue(-1),
+      goToPlace: vi.fn().mockResolvedValue(undefined),
       getSpeakingLang: vi.fn().mockReturnValue('en'),
       getSentenceProgress: vi.fn().mockReturnValue(null),
       isSoundingSentenceOnScreen: vi.fn().mockReturnValue(false),
@@ -1034,26 +1036,183 @@ describe('useTTSControl back-to-position prompt', () => {
   });
 });
 
-describe('useTTSControl while the text of a recording is timed', () => {
-  afterEach(() => {
-    cleanup();
-  });
+describe('useTTSControl taking a recording along', () => {
+  type Method = 'narratedSectionFrom' | 'goToPlace' | 'speak' | 'pause' | 'resume' | 'start';
+  type Controller = Record<Method | 'usesAudioTransport', ReturnType<typeof vi.fn>> & {
+    state: string;
+  };
+  interface TocItem {
+    href: string;
+    subitems?: TocItem[];
+  }
+  const view = mockView as typeof mockView & {
+    lastLocation?: { range: Range; tocItem?: TocItem };
+  };
+  const page = new Range();
+  // Sections 0 to 9; a link names its section.
+  const linkTo = (index: number): TocItem => ({ href: `${index}.xhtml` });
 
-  it('shows the buttons that go with how its text is timed now', async () => {
+  beforeEach(() => {
     ttsControllerInstances.length = 0;
     pendingInitResolvers.length = 0;
-    render(<ApiHarness />);
+    mockViewSettings.ttsLocation = 'epubcfi(/6/4!/4/2)';
+    view.lastLocation = { range: page };
+    view.resolveNavigation.mockImplementation((href: string) => ({
+      index: parseInt(href, 10),
+      anchor: () => 0,
+    }));
+  });
+
+  afterEach(() => {
+    cleanup();
+    mockViewSettings.ttsLocation = null;
+    delete view.lastLocation;
+    view.resolveNavigation.mockReset();
+  });
+
+  const play = async (...narrated: number[]) => {
+    const { rerender } = render(<ApiHarness />);
     await act(async () => {
       const started = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
       for (let i = 0; i < 10; i++) await Promise.resolve();
       while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
       await started;
     });
-    expect(hookApi!.audioTransport).toBe(false);
-    const { usesAudioTransport } = ttsControllerInstances[0] as {
-      usesAudioTransport: ReturnType<typeof vi.fn>;
+    const controller = ttsControllerInstances[0] as Controller;
+    // The controller takes the text over.
+    controller.speak.mock.calls[0]![3]();
+    controller.narratedSectionFrom.mockImplementation(
+      (from: number) => narrated.find((index) => index >= from) ?? -1,
+    );
+    const toggle = async () => {
+      await act(() => hookApi!.handleTogglePlay());
+      controller.state = hookApi!.isPlaying ? 'playing' : 'paused';
     };
-    usesAudioTransport.mockReturnValue(true);
+    // The voice is no longer on the page shown.
+    const turnPage = () =>
+      act(async () => {
+        mockProgress = { ...mockProgress };
+        rerender(<ApiHarness />);
+      });
+    return { controller, toggle, turnPage };
+  };
+  const places = ({ goToPlace }: Controller) =>
+    goToPlace.mock.calls.map(([section, range, plays]) => [
+      section,
+      range === page ? 'the page shown' : range,
+      plays,
+    ]);
+  const choose = (href?: string) =>
+    act(async () => {
+      await eventDispatcher.dispatch('chapter-chosen', { view: mockView, href });
+    });
+
+  it('goes to the heading a contents item links to', async () => {
+    const heading = document.createElement('h2');
+    view.resolveNavigation.mockReturnValue({ index: 0, anchor: () => heading });
+    const { controller, turnPage } = await play(0);
+    await turnPage();
+    expect(hookApi!.showBackToCurrentTTSLocation).toBe(true);
+
+    await choose('0.xhtml#two');
+
+    const [section, range, plays] = controller.goToPlace.mock.calls[0]!;
+    expect([section, plays]).toEqual([0, true]);
+    expect(range.startContainer).toBe(heading);
+    // The view goes with it again.
+    expect(hookApi!.showBackToCurrentTTSLocation).toBe(false);
+  });
+
+  it('goes to the page shown for a whole section', async () => {
+    const { controller } = await play(0);
+    await choose('0.xhtml');
+    await choose();
+    expect(places(controller)).toEqual([
+      [0, 'the page shown', true],
+      [0, 'the page shown', true],
+    ]);
+  });
+
+  it('leaves out a chapter the reader is no longer in', async () => {
+    const { controller } = await play(0, 4);
+    await choose('4.xhtml');
+    expect(controller.goToPlace).not.toHaveBeenCalled();
+  });
+
+  it('stays where it is for a section without audio', async () => {
+    const { controller } = await play(1);
+    view.lastLocation!.tocItem = linkTo(0);
+    await choose('0.xhtml');
+    expect(controller.goToPlace).not.toHaveBeenCalled();
+  });
+
+  describe("for a part's title page", () => {
+    beforeEach(() => {
+      const last = { ...linkTo(4), subitems: [linkTo(5), linkTo(6)] };
+      view.lastLocation!.tocItem = { ...linkTo(0), subitems: [linkTo(2), last] };
+    });
+
+    it('goes to the first chapter with audio in it', async () => {
+      const { controller } = await play(6, 7);
+      await choose('0.xhtml');
+      // The page shown is no place in that chapter.
+      expect(places(controller)).toEqual([[6, null, true]]);
+    });
+
+    it('waits there for Play', async () => {
+      const { controller, toggle, turnPage } = await play(6);
+      await toggle();
+      await choose('0.xhtml');
+      await turnPage();
+      expect(controller.goToPlace).not.toHaveBeenCalled();
+
+      await toggle();
+      expect(places(controller)).toEqual([[6, null, true]]);
+    });
+
+    it('stays where it is when none of its chapters has audio', async () => {
+      const { controller } = await play(7);
+      await choose('0.xhtml');
+      expect(controller.goToPlace).not.toHaveBeenCalled();
+    });
+  });
+
+  it('waits at a chapter chosen while paused', async () => {
+    const { controller, toggle } = await play(0);
+    await toggle();
+    await choose();
+    expect(places(controller)).toEqual([[0, 'the page shown', false]]);
+  });
+
+  it('plays on from a page turned to while paused, and only then', async () => {
+    const { controller, toggle, turnPage } = await play(0);
+    await toggle();
+    await toggle();
+    expect(controller.goToPlace).not.toHaveBeenCalled();
+    expect(controller.resume).toHaveBeenCalledOnce();
+
+    await toggle();
+    await turnPage();
+    await toggle();
+    expect(places(controller)).toEqual([[0, 'the page shown', true]]);
+    expect(controller.resume).toHaveBeenCalledOnce();
+    expect(controller.start).not.toHaveBeenCalled();
+    expect(hookApi!.isPlaying).toBe(true);
+  });
+
+  it('plays on where it was when the page turned to has no audio', async () => {
+    const { controller, toggle, turnPage } = await play(1);
+    await toggle();
+    await turnPage();
+    await toggle();
+    expect(controller.goToPlace).not.toHaveBeenCalled();
+    expect(controller.resume).toHaveBeenCalledOnce();
+  });
+
+  it('shows the buttons that go with how its text is timed now', async () => {
+    const { controller } = await play(0);
+    expect(hookApi!.audioTransport).toBe(false);
+    controller.usesAudioTransport.mockReturnValue(true);
     await waitFor(() => expect(hookApi!.audioTransport).toBe(true));
   });
 });

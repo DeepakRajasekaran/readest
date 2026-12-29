@@ -16,10 +16,15 @@ import type { NavigationHandlers } from '@/app/reader/components/footerbar/types
 const goToFraction = vi.hoisted(() => vi.fn());
 const goTo = vi.hoisted(() => vi.fn());
 const rendererNext = vi.hoisted(() => vi.fn());
+const turnSection = vi.hoisted(() => vi.fn());
 const viewSettings = vi.hoisted(() => ({
   progressStyle: 'fraction',
   stablePageNumbers: false as boolean,
   scrolled: false,
+}));
+vi.mock('@/app/reader/utils/readerTurn', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  turnSection,
 }));
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (key: string) => key }));
 vi.mock('@/context/EnvContext', () => ({ useEnv: () => ({ appService: { isMobile: false } }) }));
@@ -170,5 +175,12 @@ describe('FooterBar page buttons', () => {
     } finally {
       eventDispatcher.offSync('reader-turn', take);
     }
+  });
+
+  it('take a recording along to another section', () => {
+    renderFooter();
+    footer.handlers!.onPrevSection();
+    footer.handlers!.onNextSection();
+    expect(turnSection.mock.calls.map(([, forward]) => forward)).toEqual([false, true]);
   });
 });

@@ -8,3 +8,10 @@ import { eventDispatcher } from '@/utils/event';
  */
 export const isTurnTaken = (view: FoliateView, forward: boolean) =>
   eventDispatcher.dispatchSync('reader-turn', { view, forward });
+
+/** Turns to the previous or next section. A recording comes along. */
+export const turnSection = async (view: FoliateView, forward: boolean) => {
+  const from = view.lastLocation?.cfi;
+  await (forward ? view.renderer.nextSection?.() : view.renderer.prevSection?.());
+  if (view.lastLocation?.cfi !== from) eventDispatcher.dispatch('chapter-chosen', { view });
+};
